@@ -235,14 +235,15 @@ test.each([
   ["multiplication", () => splat(1).mul(splat(2))],
   ["division", () => splat(1).div(splat(2))],
   ["buffer load", () => state.buffer.f32({ size: 4 }).loadVec(0)],
-] as const)("a vector %s cannot be written as a scalar audio sample", async (_, makeVector) => {
+] as const)("a vector %s cannot be a lane of another vector", async (_, makeVector) => {
   const processor = defineProcessor(() => {
     const vector = makeVector();
     const out = audioOutput({ channels: 1, name: "main" });
     return {
       process: () => {
         // @ts-expect-error Runtime backstop for JavaScript callers mixing vector and scalar signals.
-        out.ch(0).at(0).write(vector);
+        const nested = splat(vector);
+        out.ch(0).at(0).write(sumLanes(nested));
       },
     };
   });

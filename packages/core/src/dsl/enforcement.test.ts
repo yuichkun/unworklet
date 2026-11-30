@@ -8,15 +8,16 @@
 
 import { expect, test } from "vite-plus/test";
 
-import "./primitives.ts";
 import "../simd.ts"; // side-effect: register the SIMD surface on buffers
-import { f32 } from "./constructors.ts";
+import { f32, i32 } from "./constructors.ts";
 import { splat, sumLanes } from "../simd.ts";
 import { event, audioInput, audioOutput, param, state } from "./declarations.ts";
 import { forSample } from "./loop.ts";
+import { gt } from "./primitives.ts";
+import { newCaptureContext, runCapture } from "../compile/capture.ts";
 import { compile } from "../compile/index.ts";
 import { defineProcessor } from "../processor.ts";
-import type { Node, TypedArrayFieldRef } from "../types.ts";
+import type { Node, ProcessorBody, TypedArrayFieldRef } from "../types.ts";
 
 // ─────────────────────────────────────────────────────────────────────────
 // audio-sample-offset-out-of-range (Q68): JS-literal sample offset outside
@@ -269,4 +270,362 @@ test("a 4-element buffer is the smallest that accepts a SIMD lane window", () =>
       };
     }),
   ).not.toThrow();
+});
+
+// ─────────────────────────────────────────────────────────────────────────
+// value-type-mismatch: a write, index or offset given a value of another type.
+// Emit converts nothing at these positions, so the WASM validator would reject
+// the module with a message that names neither the position nor the fix.
+// ─────────────────────────────────────────────────────────────────────────
+
+// Each value below is a type error in TypeScript. JavaScript callers, casts and
+// the `.uwk.ts` lowering still reach these positions.
+const unchecked = (value: unknown): never => value as never;
+
+const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const mismatch = (target: string, expected: string, got: string, fix: string): RegExp =>
+  new RegExp(
+    `^unworklet: ${escape(target)} expects ${expected}, got ${got} — ${escape(fix)}\\. ` +
+      `\\(stable ID 'value-type-mismatch'\\)$`,
+  );
+
+test.each<[string, () => ProcessorBody, RegExp]>([
+  [
+    "an f32 value written to an i32 state",
+    () => {
+      const count = state.i32(0);
+      return { process: () => count.write(unchecked(f32(1.5))) };
+    },
+    mismatch('state "__state_0".write() value', "i32", "f32", "convert it first, e.g. i32(x)"),
+  ],
+  [
+    "a boolean literal written to an f32 state",
+    () => {
+      const level = state.f32(0);
+      return { process: () => level.write(unchecked(true)) };
+    },
+    mismatch('state "__state_0".write() value', "f32", "bool", "convert it first, e.g. f32(x)"),
+  ],
+  [
+    "a bigint literal written to an f32 state",
+    () => {
+      const level = state.f32(0);
+      return { process: () => level.write(unchecked(5n)) };
+    },
+    mismatch('state "__state_0".write() value', "f32", "i64", "convert it first, e.g. f32(x)"),
+  ],
+  [
+    "an i32 value written to an i64 state",
+    () => {
+      const ticks = state.i64(0n).named("ticks");
+      return { process: () => ticks.write(unchecked(i32(1))) };
+    },
+    mismatch(
+      'state "ticks".write() value',
+      "i64",
+      "i32",
+      "nothing converts into i64, so compute it from i64 values such as i64(1n)",
+    ),
+  ],
+  [
+    "a vector written to an f32 state",
+    () => {
+      const level = state.f32(0);
+      return { process: () => level.write(unchecked(splat(1))) };
+    },
+    mismatch(
+      'state "__state_0".write() value',
+      "f32",
+      "f32x4",
+      "reduce it first, e.g. sumLanes(v) or v.lane(0)",
+    ),
+  ],
+  [
+    "an i32 value written to an f32 buffer",
+    () => {
+      const samples = state.buffer.f32({ size: 4 });
+      return { process: () => samples.write(0, unchecked(i32(1))) };
+    },
+    mismatch('buffer "__buffer_0".write() value', "f32", "i32", "convert it first, e.g. f32(x)"),
+  ],
+  [
+    "an f32 value written to a byte buffer",
+    () => {
+      const bytes = state.buffer.u8({ size: 4 }).named("bytes");
+      return { process: () => bytes.write(0, unchecked(f32(1).add(1))) };
+    },
+    mismatch('buffer "bytes".write() value', "i32", "f32", "convert it first, e.g. i32(x)"),
+  ],
+  [
+    "an f32 buffer write index",
+    () => {
+      const samples = state.buffer.f32({ size: 4 });
+      return { process: () => samples.write(unchecked(f32(1)), 0) };
+    },
+    mismatch('buffer "__buffer_0".write() index', "i32", "f32", "convert it first, e.g. i32(x)"),
+  ],
+  [
+    "an f32 buffer read index",
+    () => {
+      const samples = state.buffer.f32({ size: 4 });
+      return { process: () => void samples.read(unchecked(f32(1))) };
+    },
+    mismatch('buffer "__buffer_0".read() index', "i32", "f32", "convert it first, e.g. i32(x)"),
+  ],
+  [
+    "an f32 vector load offset",
+    () => {
+      const samples = state.buffer.f32({ size: 4 });
+      return { process: () => void samples.loadVec(unchecked(f32(0))) };
+    },
+    mismatch('buffer "__buffer_0".loadVec() index', "i32", "f32", "convert it first, e.g. i32(x)"),
+  ],
+  [
+    "an f32 vector store offset",
+    () => {
+      const samples = state.buffer.f32({ size: 4 });
+      return { process: () => samples.storeVec(unchecked(f32(0)), splat(1)) };
+    },
+    mismatch('buffer "__buffer_0".storeVec() index', "i32", "f32", "convert it first, e.g. i32(x)"),
+  ],
+  [
+    "a scalar stored as a vector",
+    () => {
+      const samples = state.buffer.f32({ size: 4 });
+      return { process: () => samples.storeVec(0, unchecked(f32(1))) };
+    },
+    mismatch(
+      'buffer "__buffer_0".storeVec() value',
+      "f32x4",
+      "f32",
+      "pass a vector, e.g. splat(x)",
+    ),
+  ],
+  [
+    "an i32 interpolation position",
+    () => {
+      const table = state.buffer.f32({ size: 4 });
+      return { process: () => void table.readInterpolated(unchecked(i32(1))) };
+    },
+    mismatch(
+      'buffer "__buffer_0".readInterpolated() pos',
+      "f32",
+      "i32",
+      "convert it first, e.g. f32(x)",
+    ),
+  ],
+  [
+    "an i32 value written to an audio output",
+    () => {
+      const out = audioOutput({ channels: 1, name: "main" });
+      return {
+        process: () =>
+          out
+            .ch(0)
+            .at(0)
+            .write(unchecked(i32(1))),
+      };
+    },
+    mismatch(
+      'audioOutput "main".at(...).write() value',
+      "f32",
+      "i32",
+      "convert it first, e.g. f32(x)",
+    ),
+  ],
+  [
+    "a vector written to an audio output",
+    () => {
+      const out = audioOutput({ channels: 1, name: "main" });
+      return {
+        process: () =>
+          out
+            .ch(0)
+            .at(0)
+            .write(unchecked(splat(1))),
+      };
+    },
+    mismatch(
+      'audioOutput "main".at(...).write() value',
+      "f32",
+      "f32x4",
+      "reduce it first, e.g. sumLanes(v) or v.lane(0)",
+    ),
+  ],
+  [
+    "an f32 audio output sample offset",
+    () => {
+      const out = audioOutput({ channels: 1, name: "main" });
+      return {
+        process: () =>
+          out
+            .ch(0)
+            .at(unchecked(f32(0)))
+            .write(0),
+      };
+    },
+    mismatch(
+      'audioOutput "main".at(...) sample offset',
+      "i32",
+      "f32",
+      "convert it first, e.g. i32(x)",
+    ),
+  ],
+  [
+    "an f32 audio input sample offset",
+    () => {
+      const input = audioInput({ channels: 1, name: "main" });
+      return { process: () => void input.ch(0).at(unchecked(f32(0))) };
+    },
+    mismatch(
+      'audioInput "main".at(...) sample offset',
+      "i32",
+      "f32",
+      "convert it first, e.g. i32(x)",
+    ),
+  ],
+  [
+    "an f32 parameter sample offset",
+    () => {
+      const gain = param
+        .f32({ default: 1, min: 0, max: 1, automationRate: "a-rate" })
+        .named("gain");
+      return { process: () => void gain.at(unchecked(f32(0))) };
+    },
+    mismatch('param "gain".at(...) sample offset', "i32", "f32", "convert it first, e.g. i32(x)"),
+  ],
+  [
+    "an f32 index into an inbound typed-array field",
+    () => {
+      const input = event<{ samples: Float32Array }>({ from: "main", name: "input" });
+      return {
+        process: () => input.onReceive(({ samples }) => void samples.at(unchecked(f32(0)))),
+      };
+    },
+    mismatch(
+      'event "input" field "samples".at() index',
+      "i32",
+      "f32",
+      "convert it first, e.g. i32(x)",
+    ),
+  ],
+  [
+    "an f32 event emit condition",
+    () => {
+      const changed = event<{ value: number }>({ to: "main", name: "changed" });
+      return { process: () => changed.emitIf(unchecked(f32(1)), { value: 1 }) };
+    },
+    mismatch('event "changed".emitIf() cond', "bool", "f32", "convert it first, e.g. bool(x)"),
+  ],
+  [
+    "an f32 event emit sample offset",
+    () => {
+      const changed = event<{ value: number }>({ to: "main", name: "changed" });
+      return {
+        process: () => changed.emitIf(true, { atSample: unchecked(f32(1)), value: 1 }),
+      };
+    },
+    mismatch('event "changed".emitIf() atSample', "i32", "f32", "convert it first, e.g. i32(x)"),
+  ],
+  [
+    "an f32 typed-array emit length",
+    () => {
+      const frame = event<{ data: Float32Array }>({ to: "main", name: "frame" });
+      const samples = state.buffer.f32({ size: 4 });
+      return {
+        process: () => frame.emitIf(true, { data: samples, length: unchecked(f32(4)) }),
+      };
+    },
+    mismatch('event "frame".emitIf() length', "i32", "f32", "convert it first, e.g. i32(x)"),
+  ],
+  [
+    "an f32 MIDI emit condition",
+    () => {
+      const notes = event.midi({ to: "main", name: "notes" });
+      return {
+        process: () =>
+          notes.emitIf(unchecked(f32(1)), {
+            type: "noteOn",
+            channel: 0,
+            note: 60,
+            velocity: 100,
+            atSample: 0,
+          }),
+      };
+    },
+    mismatch('midi port "notes".emitIf() cond', "bool", "f32", "convert it first, e.g. bool(x)"),
+  ],
+  [
+    "an f32 MIDI note",
+    () => {
+      const notes = event.midi({ to: "main", name: "notes" });
+      return {
+        process: () =>
+          notes.emitIf(true, {
+            type: "noteOn",
+            channel: 0,
+            note: unchecked(f32(60)),
+            velocity: 100,
+            atSample: 0,
+          }),
+      };
+    },
+    mismatch('midi port "notes".emitIf() note', "i32", "f32", "convert it first, e.g. i32(x)"),
+  ],
+  [
+    "an f32 MIDI emit sample offset",
+    () => {
+      const notes = event.midi({ to: "main", name: "notes" });
+      return {
+        process: () =>
+          notes.emitIf(true, {
+            type: "programChange",
+            channel: 0,
+            program: 1,
+            atSample: unchecked(f32(1)),
+          }),
+      };
+    },
+    mismatch('midi port "notes".emitIf() atSample', "i32", "f32", "convert it first, e.g. i32(x)"),
+  ],
+  [
+    "an f32 sysex length",
+    () => {
+      const notes = event.midi({ to: "main", name: "notes" });
+      const bytes = state.buffer.u8({ size: 4 });
+      return {
+        process: () =>
+          notes.emitIf(true, {
+            type: "sysex",
+            data: bytes,
+            length: unchecked(f32(4)),
+            atSample: 0,
+          }),
+      };
+    },
+    mismatch('midi port "notes".emitIf() length', "i32", "f32", "convert it first, e.g. i32(x)"),
+  ],
+])("%s is rejected at graph capture", (_case, body, message) => {
+  expect(() => defineProcessor(body)).toThrow(message);
+});
+
+test.each<[string, () => void]>([
+  ["a comparison written to an i32 state", () => state.i32(0).write(unchecked(gt(f32(1), 0)))],
+  ["an i32 value written to a bool state", () => state.bool(false).write(unchecked(i32(5)))],
+  ["a boolean literal written to an i32 state", () => state.i32(0).write(unchecked(true))],
+  ["a number literal written to an i64 state", () => state.i64(0n).write(unchecked(5))],
+  [
+    "a comparison used as a buffer index",
+    () => void state.buffer.f32({ size: 4 }).read(unchecked(gt(f32(1), 0))),
+  ],
+  [
+    "an i32 event emit condition",
+    () =>
+      event<{ value: number }>({ to: "main", name: "changed" }).emitIf(unchecked(i32(1)), {
+        value: 1,
+      }),
+  ],
+])("%s still captures", (_case, body) => {
+  expect(() => runCapture(newCaptureContext(), body)).not.toThrow();
 });

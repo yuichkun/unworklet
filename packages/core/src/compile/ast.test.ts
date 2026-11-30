@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 
-import { type AstNode, inferAstType } from "./ast.ts";
+import { type AstNode, inferAstType, inferValueType } from "./ast.ts";
 
 const f32: AstNode = { kind: "literal", type: "f32", value: 1.5 };
 const f64: AstNode = { kind: "literal", type: "f64", value: 2.5 };
@@ -173,5 +173,28 @@ describe("inferAstType", () => {
     expect(() => inferAstType(node)).toThrow(
       `statement node '${node.kind}' cannot appear in expression position`,
     );
+  });
+});
+
+describe("inferValueType", () => {
+  test.each([
+    { kind: "tempRef", type: "f32x4", tempId: 0 },
+    { kind: "vecConst", lanes: [f32, f32, f32, f32] },
+    { kind: "vecSplat", value: f32 },
+    { kind: "vecAdd", lhs: vector, rhs: vector },
+    { kind: "vecSub", lhs: vector, rhs: vector },
+    { kind: "vecMul", lhs: vector, rhs: vector },
+    { kind: "vecDiv", lhs: vector, rhs: vector },
+    { kind: "bufferLoadVec", name: "samples", offset: i32 },
+  ] satisfies AstNode[])("names a $kind vector f32x4", (node) => {
+    expect(inferValueType(node)).toBe("f32x4");
+  });
+
+  test.each([
+    [{ kind: "tempRef", type: "i32", tempId: 0 }, "i32"],
+    [{ kind: "lt", type: "f64", lhs: f64, rhs: f64 }, "bool"],
+    [{ kind: "vecSumLanes", value: vector }, "f32"],
+  ] satisfies [AstNode, string][])("gives a scalar %o its scalar type", (node, type) => {
+    expect(inferValueType(node)).toBe(type);
   });
 });

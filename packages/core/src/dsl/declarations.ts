@@ -22,7 +22,7 @@ import type {
   ParamDecl,
   StateDecl,
 } from "../compile/ast.ts";
-import { inferAstType } from "../compile/ast.ts";
+import { inferAstType, inferValueType } from "../compile/ast.ts";
 import { SIMD_LANE_COUNT } from "./constants.ts";
 import {
   addDeclaration,
@@ -98,11 +98,49 @@ const bufferHandleMeta = (v: unknown): BufferHandleMeta | undefined =>
 // Literal lift helpers (= Q36-a)
 // ─────────────────────────────────────────────────────────────────────────
 
-function liftOffset(i: Node<"i32"> | number): AstNode {
+// bool is stored as an i32 0 or 1, so either type fits a position of the other.
+const I32_BACKED: ReadonlySet<ScalarType | "f32x4"> = new Set(["i32", "bool"]);
+
+/**
+ * Emit lowers a store, index or offset with the type of its position and converts
+ * nothing, so a value of another type would fail later, at compile, with a message
+ * that names neither the slot nor the fix (the WASM validator's "expected type
+ * i32, found f32").
+ */
+function checkValueType(
+  target: string,
+  expected: ScalarType | "f32x4",
+  got: ScalarType | "f32x4",
+): void {
+  if (got === expected || (I32_BACKED.has(got) && I32_BACKED.has(expected))) return;
+  const fix =
+    got === "f32x4"
+      ? "reduce it first, e.g. sumLanes(v) or v.lane(0)"
+      : expected === "f32x4"
+        ? "pass a vector, e.g. splat(x)"
+        : expected === "i64"
+          ? "nothing converts into i64, so compute it from i64 values such as i64(1n)"
+          : `convert it first, e.g. ${expected}(x)`;
+  throw new Error(
+    `unworklet: ${target} expects ${expected}, got ${got} — ${fix}. (stable ID 'value-type-mismatch')`,
+  );
+}
+
+function liftNode(
+  target: string,
+  expected: ScalarType | "f32x4",
+  v: Node<ScalarType | "f32x4">,
+): AstNode {
+  const ast = unwrapAst(v);
+  checkValueType(target, expected, inferValueType(ast));
+  return ast;
+}
+
+function liftOffset(i: Node<"i32"> | number, target: string): AstNode {
   if (typeof i === "number") {
     return { kind: "literal", type: "i32", value: i };
   }
-  return unwrapAst(i);
+  return liftNode(target, "i32", i);
 }
 
 /**
@@ -121,14 +159,14 @@ function liftSampleOffset(i: Node<"i32"> | number, ctx: string): AstNode {
         `loop counter for per-sample access). (stable ID 'audio-sample-offset-out-of-range')`,
     );
   }
-  return liftOffset(i);
+  return liftOffset(i, `${ctx} sample offset`);
 }
 
-function liftF32(v: Node<"f32"> | number): AstNode {
+function liftF32(v: Node<"f32"> | number, target: string): AstNode {
   if (typeof v === "number") {
     return { kind: "literal", type: "f32", value: v };
   }
-  return unwrapAst(v);
+  return liftNode(target, "f32", v);
 }
 
 /**
@@ -139,7 +177,11 @@ function liftF32(v: Node<"f32"> | number): AstNode {
  * literal as a bigint is filled in by a later sub-phase together with the literal
  * type extension.
  */
-function liftStoreValue<T extends ScalarType>(type: T, v: Node<T> | ScalarOf<T>): AstNode {
+function liftStoreValue<T extends ScalarType>(
+  target: string,
+  type: T,
+  v: Node<T> | ScalarOf<T>,
+): AstNode {
   // A bare inbound `boolean` payload field written to a `state.bool` slot seals
   // its wire type to bool (it defaults to f32; a `number` field never reaches a
   // bool slot, so it keeps the f32 default). No-op for any other value.
@@ -148,17 +190,18 @@ function liftStoreValue<T extends ScalarType>(type: T, v: Node<T> | ScalarOf<T>)
     return { kind: "literal", type, value: v };
   }
   if (typeof v === "boolean") {
+    checkValueType(target, type, "bool");
     // bool uses an i32 internal representation (= an i32.store on the store path).
     return { kind: "literal", type: "i32", value: v ? 1 : 0 };
   }
   if (typeof v === "bigint") {
+    checkValueType(target, type, "i64");
     // i64 literal store: carry the bigint directly on the literal node (= emit
     // splits it into 32-bit words for `i64.const`). A value arriving via
     // `Node<'i64'>` (= stateLoad etc.) follows the same path.
     return { kind: "literal", type: "i64", value: v };
   }
-  // A node's scalar type is TS-guaranteed to match the slot, so it passes through.
-  return unwrapAst(v as Node<ScalarType>);
+  return liftNode(target, type, v as Node<ScalarType>);
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -310,7 +353,7 @@ function makeStateHandle<T extends ScalarType>(decl: StateDecl): State<T> {
         kind: "stateStore",
         type: decl.type,
         name: decl.name,
-        value: liftStoreValue<T>(decl.type as T, v),
+        value: liftStoreValue<T>(`state "${decl.name}".write() value`, decl.type as T, v),
       });
     },
     named: (name: string) => {
@@ -375,7 +418,11 @@ function bufferScalarType(t: BufferElementType): ScalarType {
 }
 
 /** Lift a buffer write value (= Q33 literal lift, element-type aware). */
-function liftBufferValue(elementType: BufferElementType, v: Node<ScalarType> | number): AstNode {
+function liftBufferValue(
+  target: string,
+  elementType: BufferElementType,
+  v: Node<ScalarType> | number,
+): AstNode {
   const st = bufferScalarType(elementType);
   // A bare inbound `boolean` payload field written into a `buffer.bool` seals its
   // wire type to bool (same axis as the state.bool write).
@@ -383,8 +430,7 @@ function liftBufferValue(elementType: BufferElementType, v: Node<ScalarType> | n
   if (typeof v === "number") {
     return { kind: "literal", type: st, value: st === "i32" ? v | 0 : v };
   }
-  // A node's scalar type is TS-guaranteed to match the element, so it passes through.
-  return unwrapAst(v);
+  return liftNode(target, st, v);
 }
 
 /**
@@ -467,7 +513,7 @@ function makeBufferHandle<T extends BufferElementType>(decl: BufferDecl): Buffer
       }
       return { kind: "literal", type: "i32", value: idx };
     }
-    return unwrapAst(idx);
+    return liftNode(`buffer "${decl.name}".${op}() index`, "i32", idx);
   };
   // A lane window spans SIMD_LANE_COUNT elements, so a buffer holding fewer has
   // no in-bounds offset at all: the runtime index clamp saturates into
@@ -510,7 +556,7 @@ function makeBufferHandle<T extends BufferElementType>(decl: BufferDecl): Buffer
         elementType: decl.type,
         name: decl.name,
         index: liftIndex(idx, "write"),
-        value: liftBufferValue(decl.type, v),
+        value: liftBufferValue(`buffer "${decl.name}".write() value`, decl.type, v),
       });
     },
     readInterpolated: (pos: Node<"f32"> | number) => {
@@ -526,7 +572,7 @@ function makeBufferHandle<T extends BufferElementType>(decl: BufferDecl): Buffer
           kind: "bufferReadInterpolated",
           elementType: decl.type,
           name: decl.name,
-          pos: liftF32(pos),
+          pos: liftF32(pos, `buffer "${decl.name}".readInterpolated() pos`),
         },
         decl.type === "u8" ? "i32" : decl.type,
       );
@@ -605,7 +651,7 @@ function makeBufferHandle<T extends BufferElementType>(decl: BufferDecl): Buffer
         kind: "bufferStoreVec",
         name: decl.name,
         offset: liftIndex(offset, "storeVec", SIMD_LANE_COUNT),
-        value: unwrapAst(value),
+        value: liftNode(`buffer "${decl.name}".storeVec() value`, "f32x4", value),
       });
     },
     named: (name: string) => {
@@ -761,7 +807,7 @@ function makeOutputView(portName: string, channel: number): OutputChannelView<"f
           portName,
           channel,
           offset: liftSampleOffset(i, `audioOutput "${portName}".at(...)`),
-          value: liftF32(v),
+          value: liftF32(v, `audioOutput "${portName}".at(...).write() value`),
         });
       },
     }),
@@ -995,14 +1041,14 @@ function eventToMain<T>(options: EventOptions): EventDecl<T> {
       // A bare inbound `boolean` field used as the emit condition seals it to bool.
       sealInboundFieldBool(cond);
       const condAst: AstNode = isWrappedNode(cond)
-        ? unwrapAst(cond)
+        ? liftNode(`event "${decl.name}".emitIf() cond`, "bool", cond)
         : { kind: "literal", type: "i32", value: cond ? 1 : 0 };
       // Handler bodies also collect statements, so only an enclosing forSample
       // supplies an offset — a forIndex loop counts something other than samples.
       const { sampleLoopDepth } = getCurrentCapture();
       const atSampleRaw = payload.atSample;
       const atSampleAst: AstNode = isWrappedNode(atSampleRaw)
-        ? unwrapAst(atSampleRaw)
+        ? liftNode(`event "${decl.name}".emitIf() atSample`, "i32", atSampleRaw)
         : typeof atSampleRaw === "number"
           ? { kind: "literal", type: "i32", value: atSampleRaw }
           : atSampleRaw === undefined
@@ -1041,7 +1087,7 @@ function eventToMain<T>(options: EventOptions): EventDecl<T> {
         const elementType = bufMeta.decl.type;
         const lengthRaw = payload.length;
         const lengthAst: AstNode = isWrappedNode(lengthRaw)
-          ? unwrapAst(lengthRaw)
+          ? liftNode(`event "${decl.name}".emitIf() length`, "i32", lengthRaw)
           : typeof lengthRaw === "number"
             ? { kind: "literal", type: "i32", value: lengthRaw }
             : (() => {
@@ -1179,7 +1225,7 @@ function makeMessagePayloadProxy(decl: MessageDeclAst): Record<string, unknown> 
             messageName: decl.name,
             field: fieldName,
             elementType: "f32",
-            index: liftOffset(idx),
+            index: liftOffset(idx, `event "${decl.name}" field "${fieldName}".at() index`),
           });
         };
         // For `buf.copyFrom(field)` = hidden-carry the field's owning message + field
@@ -1237,8 +1283,10 @@ export type MidiPortOptions = {
 const MIDI_DEFAULT_CAPACITY = 256;
 
 /** Lift a `Node<'i32'> | number` to an AST node (i32 literal for numbers). */
-function liftI32(v: Node<"i32"> | number): AstNode {
-  return typeof v === "number" ? { kind: "literal", type: "i32", value: v | 0 } : unwrapAst(v);
+function liftI32(v: Node<"i32"> | number, target: string): AstNode {
+  return typeof v === "number"
+    ? { kind: "literal", type: "i32", value: v | 0 }
+    : liftNode(target, "i32", v);
 }
 
 const I32_ZERO: AstNode = { kind: "literal", type: "i32", value: 0 };
@@ -1384,10 +1432,11 @@ function midiToMain(options: MidiPortOptions): MidiOutputHandle {
   return {
     name: decl.name,
     emitIf(cond, event) {
+      const where = (arg: string): string => `midi port "${decl.name}".emitIf() ${arg}`;
       // A bare inbound `boolean` field used as the emit condition seals it to bool.
       sealInboundFieldBool(cond);
       const condAst: AstNode = isWrappedNode(cond)
-        ? unwrapAst(cond)
+        ? liftNode(where("cond"), "bool", cond)
         : { kind: "literal", type: "i32", value: cond ? 1 : 0 };
       // As for event emits: only an enclosing forSample supplies the offset.
       const { sampleLoopDepth } = getCurrentCapture();
@@ -1396,7 +1445,7 @@ function midiToMain(options: MidiPortOptions): MidiOutputHandle {
           ? sampleLoopDepth !== null
             ? { kind: "loopCounter", depth: sampleLoopDepth }
             : I32_ZERO
-          : liftI32(event.atSample);
+          : liftI32(event.atSample, where("atSample"));
       // Map MidiEventGraph → semantic args; emit computes the 8-byte wire slot
       // [status, data1, data2, _pad, atSample] from these per `eventType`.
       const base = { kind: "midiEmitIf" as const, port: decl.name, cond: condAst, atSample };
@@ -1406,26 +1455,26 @@ function midiToMain(options: MidiPortOptions): MidiOutputHandle {
           addStatement({
             ...base,
             eventType: event.type,
-            channel: liftI32(event.channel),
-            arg1: liftI32(event.note),
-            arg2: liftI32(event.velocity),
+            channel: liftI32(event.channel, where("channel")),
+            arg1: liftI32(event.note, where("note")),
+            arg2: liftI32(event.velocity, where("velocity")),
           });
           return;
         case "cc":
           addStatement({
             ...base,
             eventType: "cc",
-            channel: liftI32(event.channel),
-            arg1: liftI32(event.controller),
-            arg2: liftI32(event.value),
+            channel: liftI32(event.channel, where("channel")),
+            arg1: liftI32(event.controller, where("controller")),
+            arg2: liftI32(event.value, where("value")),
           });
           return;
         case "pitchBend":
           addStatement({
             ...base,
             eventType: "pitchBend",
-            channel: liftI32(event.channel),
-            arg1: liftI32(event.value),
+            channel: liftI32(event.channel, where("channel")),
+            arg1: liftI32(event.value, where("value")),
             arg2: I32_ZERO,
           });
           return;
@@ -1433,8 +1482,8 @@ function midiToMain(options: MidiPortOptions): MidiOutputHandle {
           addStatement({
             ...base,
             eventType: "programChange",
-            channel: liftI32(event.channel),
-            arg1: liftI32(event.program),
+            channel: liftI32(event.channel, where("channel")),
+            arg1: liftI32(event.program, where("program")),
             arg2: I32_ZERO,
           });
           return;
@@ -1442,8 +1491,8 @@ function midiToMain(options: MidiPortOptions): MidiOutputHandle {
           addStatement({
             ...base,
             eventType: "channelPressure",
-            channel: liftI32(event.channel),
-            arg1: liftI32(event.pressure),
+            channel: liftI32(event.channel, where("channel")),
+            arg1: liftI32(event.pressure, where("pressure")),
             arg2: I32_ZERO,
           });
           return;
@@ -1451,22 +1500,22 @@ function midiToMain(options: MidiPortOptions): MidiOutputHandle {
           addStatement({
             ...base,
             eventType: "aftertouch",
-            channel: liftI32(event.channel),
-            arg1: liftI32(event.note),
-            arg2: liftI32(event.pressure),
+            channel: liftI32(event.channel, where("channel")),
+            arg1: liftI32(event.note, where("note")),
+            arg2: liftI32(event.pressure, where("pressure")),
           });
           return;
         case "systemRealtime":
           addStatement({
             ...base,
             eventType: "systemRealtime",
-            arg1: liftI32(event.status),
+            arg1: liftI32(event.status, where("status")),
             arg2: I32_ZERO,
           });
           return;
         case "sysex": {
           const dataRef = event.data;
-          const length = liftI32((event.length ?? 0) as Node<"i32"> | number);
+          const length = liftI32((event.length ?? 0) as Node<"i32"> | number, where("length"));
           const bufMeta = bufferHandleMeta(dataRef);
           const sysexMeta = midiSysexMeta(dataRef);
           if (bufMeta !== undefined) {

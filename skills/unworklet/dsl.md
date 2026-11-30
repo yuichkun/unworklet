@@ -642,6 +642,15 @@ keys.onEvent("noteOn", ({ note }) => {
 });
 ```
 
+**Writes, indexes and offsets take one type each.** A state or buffer write takes
+the slot's type, an audio output sample and a `readInterpolated` position take
+`f32`, a buffer index, a sample offset and an emit's `atSample`, `length` and
+MIDI fields take `i32`, an emit `cond` takes `bool`, and `storeVec` takes
+`f32x4`. A value of another type is rejected at graph capture with an error that
+names the position and both types, such as `state "count".write() value expects
+i32, got f32` (stable ID `value-type-mismatch`). `bool` and `i32` pass for each
+other, because a `bool` is stored as `0` or `1`. — [cite: packages/core/src/dsl/declarations.ts :: `function checkValueType(`]
+
 ### Math / logic free-functions
 
 `packages/core/src/dsl/primitives.ts`. Each also exists as a `Node` method
