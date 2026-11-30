@@ -30,6 +30,9 @@ result.events; // worklet → main events (event({to:'main'}) + outbound MIDI), 
 result.state; // snapshot blob captured at the end of the render
 result.diagnostics.scrubbedSamples; // output samples replaced with 0 because the DSP produced NaN/±Inf (0 = healthy)
 result.diagnostics.droppedSysexMessages; // outbound sysex refused because its length would not fit whole (0 = healthy)
+result.diagnostics.undeliveredEvents; // config.events that never reached their port (0 = healthy)
+result.diagnostics.undeliveredMessages; // config.messages that never reached the processor (0 = healthy)
+result.diagnostics.restoreError; // why config.restore failed to migrate, or null; the render then starts from the initial state
 
 // Repeat renders of the same processor at the same sampleRate reuse the compiled
 // artifact (instantiation stays fresh per render, so state never leaks) — write
@@ -96,6 +99,12 @@ any working directory once both packages are installed.
 | `events?`            | `[{ name, payload, atSample }]` — inbound MIDI (`event.midi({from:'main'})`)      |
 | `profile?`           | snapshot profile to capture (default: union of all persistent)                    |
 | `restore?`           | initial state blob (migrated to the current schema before rendering)              |
+
+A `messages` or `events` entry whose `name` matches no declaration throws, and so
+does a fractional `atQuantum` (an integer quantum index, default 0). An entry
+scheduled outside the rendered quanta, or evicted because more arrived in one
+quantum than the declaration's `capacity`, is counted in
+`result.diagnostics.undeliveredMessages` / `undeliveredEvents`.
 
 ## Also exported
 

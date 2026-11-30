@@ -83,9 +83,12 @@ function renderOffline<C>(
 - `renderQuantumSize?: number` — samples per `process()` call (default 128), as an `AudioContext` created with a `renderSizeHint` renders. The processor is compiled for it (`ctx.renderQuantumSize`); a positive integer, else `compile` throws `TypeError`.
 - `inputs?: Record<string, Float32Array[]>` — key = `audioInput({name})` port; value = per-channel arrays.
 - `params?: Record<string, number[]>` — key = `param.named(...)`. `[]` / omitted = declared default; length 1 = constant; length > 1 = per-sample automation.
-- `messages?: { name: string; payload: unknown; atQuantum?: number }[]` — main→worklet (index of the `renderQuantumSize`-sample call, default 0).
+- `messages?: { name: string; payload: unknown; atQuantum?: number }[]` — main→worklet (integer index of the `renderQuantumSize`-sample call, default 0; a fractional index throws).
 - `events?: { name: string; payload: unknown; atSample: number }[]` — inbound events / MIDI; `atSample` is ABSOLUTE.
 - `profile?: string`, `restore?: Uint8Array` (initial-state injection + migration).
+
+A `messages` / `events` entry whose `name` matches no declared `event({ from: "main" })` /
+`event.midi({ from: "main" })` throws before rendering, wherever it is scheduled.
 
 Duration rounds up to whole quanta of `renderQuantumSize` samples. Durations expressed as an exact
 quantum sample count divided by the sample rate retain that count despite floating-point
@@ -110,6 +113,18 @@ rounds up to another quantum.
   or the source `buffer.u8`. `0` unless a processor asks to ship more than can
   leave whole; assert it when the length is computed at runtime, since a
   dropped message is indistinguishable from one that was never emitted.
+- `diagnostics.undeliveredEvents: number` — `config.events` entries that never
+  reached their port: scheduled outside the rendered quanta, a sysex sent to a
+  port without a sysex handler, or evicted oldest-first because more arrived
+  than the port's `capacity` before the processor drained them (the browser
+  ring evicts the same way). `0` when every event arrived.
+- `diagnostics.undeliveredMessages: number` — the same count for
+  `config.messages` (outside the rendered quanta, or evicted from a full ring).
+- `diagnostics.restoreError: { step: string; message: string; cause: unknown } | null`
+  — when a `migrate` step throws on `config.restore`, the `error` that
+  `node.restore()` returns with `{ ok: false }`; the render then starts from
+  the processor's initial state, as the failed live restore leaves the node's
+  state. `null` otherwise.
 
 Repeat renders of the SAME processor value at the SAME `sampleRate` reuse the
 compiled artifact automatically (the compile dominates wall time; instantiation

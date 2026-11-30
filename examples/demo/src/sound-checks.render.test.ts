@@ -19,6 +19,13 @@ import {
 
 const GOLDENS = path.join(import.meta.dirname, "__goldens__");
 const TOLERANCE = 1e-5;
+const HEALTHY = {
+  scrubbedSamples: 0,
+  droppedSysexMessages: 0,
+  undeliveredEvents: 0,
+  undeliveredMessages: 0,
+  restoreError: null,
+};
 
 function drive(d: SoundCheckDrive): Record<string, unknown> {
   switch (d.kind) {
@@ -86,7 +93,7 @@ for (const check of soundChecks) {
       ...drive(check.drive),
     } as Parameters<typeof renderOffline>[1]);
     expect(result.sampleRate).toBe(SOUND_CHECK_SAMPLE_RATE);
-    expect(result.diagnostics).toEqual({ scrubbedSamples: 0, droppedSysexMessages: 0 });
+    expect(result.diagnostics).toEqual(HEALTHY);
     for (const channels of Object.values(result.outputs)) {
       for (const channel of channels) {
         expect(channel.length).toBe(SOUND_CHECK_FRAMES);
@@ -126,7 +133,7 @@ for (const check of soundChecks) {
           duration: SOUND_CHECK_FRAMES / SOUND_CHECK_SAMPLE_RATE,
           ...drive({ kind: "events", events: stimuli }),
         });
-        expect(rendered.diagnostics).toEqual({ scrubbedSamples: 0, droppedSysexMessages: 0 });
+        expect(rendered.diagnostics).toEqual(HEALTHY);
         return rendered.outputs.main![0]!;
       };
       const control = await renderEvents([]);
@@ -178,7 +185,7 @@ for (const [form, expression, reversed] of [
       sampleRate: SOUND_CHECK_SAMPLE_RATE,
       duration: SOUND_CHECK_FRAMES / SOUND_CHECK_SAMPLE_RATE,
     });
-    expect(result.diagnostics).toEqual({ scrubbedSamples: 0, droppedSysexMessages: 0 });
+    expect(result.diagnostics).toEqual(HEALTHY);
     expect(result.outputs.main![0]!.every(Number.isFinite)).toBe(true);
     const goldenPath = path.join(GOLDENS, "sin.wav");
     const golden = readFileSync(goldenPath);

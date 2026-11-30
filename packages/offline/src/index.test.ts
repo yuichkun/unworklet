@@ -102,23 +102,24 @@ test("snapshot profiles select persistent state, buffer and parameter slots", as
   }
 });
 
-test("offline MIDI events for undeclared ports leave the processor output unchanged", async () => {
+test("an offline MIDI event for an undeclared port throws wherever it is scheduled", async () => {
   const proc = defineProcessor(() => {
     const out = audioOutput({ channels: 1, name: "main" });
     return { process: () => forSample((i) => out.ch(0).at(i).write(0.5)) };
   });
-  const result = await renderOffline(proc, {
-    sampleRate: 48000,
-    duration: 128 / 48000,
-    events: [
-      {
-        name: "absent",
-        atSample: 0,
-        payload: { type: "noteOn", channel: 0, note: 60, velocity: 127 },
-      },
-    ],
-  });
-  expect(Array.from(result.outputs.main![0]!)).toEqual(Array(128).fill(0.5));
+  await expect(
+    renderOffline(proc, {
+      sampleRate: 48000,
+      duration: 128 / 48000,
+      events: [
+        {
+          name: "absent",
+          atSample: 1_000_000,
+          payload: { type: "noteOn", channel: 0, note: 60, velocity: 127 },
+        },
+      ],
+    }),
+  ).rejects.toThrow(/event "absent" has no matching event\.midi/);
 });
 
 import { renderOffline } from "./index.ts";

@@ -62,15 +62,16 @@ test("offline delivers a sysex message at the 1020-byte boundary whole", async (
   ]);
 });
 
-test("offline ignores oversized sysex addressed to an undeclared port", async () => {
-  const result = await renderOffline(sysexEcho, {
-    sampleRate: 48000,
-    duration: 128 / 48000,
-    events: [
-      { name: "missing", atSample: 0, payload: { type: "sysex", data: new Uint8Array(1021) } },
-    ],
-  });
-  expect(result.events).toEqual([]);
+test("offline reports an undeclared port before the size of the sysex sent to it", async () => {
+  await expect(
+    renderOffline(sysexEcho, {
+      sampleRate: 48000,
+      duration: 128 / 48000,
+      events: [
+        { name: "missing", atSample: 0, payload: { type: "sysex", data: new Uint8Array(1021) } },
+      ],
+    }),
+  ).rejects.toThrow(/event "missing" has no matching event\.midi/);
 });
 
 test("unsupported sysex cannot evict a note from a full note-only MIDI queue", async () => {
@@ -102,6 +103,7 @@ test("unsupported sysex cannot evict a note from a full note-only MIDI queue", a
     ],
   });
   expect(Array.from(result.outputs.main![0]!)).toEqual(Array(128).fill(136));
+  expect(result.diagnostics.undeliveredEvents).toBe(1);
 });
 
 for (const [capacity, count] of [
@@ -451,6 +453,7 @@ test("offline drops a sysex event sent to a port with no sysex region (no crash)
     ],
   });
   expect(r.outputs.main![0]![0]).toBe(0); // no note delivered, default state
+  expect(r.diagnostics.undeliveredEvents).toBe(1);
 });
 
 test("sysex emit with a runtime-negative length is dropped, never a ~4 GiB memory.copy", async () => {
