@@ -488,9 +488,15 @@ event.midi({ to:   "main"; name; capacity?: Capacity }): MidiOutputHandle  // ou
 - Per-event-type handler field shapes (all fields are `Node<"i32">`; combine
   with `f32(...)` for float math). The source of truth is `MidiEvent` in
   `packages/core/src/types.ts`:
-  - `"noteOn"` / `"noteOff"` — `{ channel, note, velocity, atSample }`
+  - `"noteOn"` / `"noteOff"` — `{ channel, note, velocity, atSample }`. A noteOn
+    with velocity 0, which many keyboards send instead of a noteOff, reaches
+    `"noteOn"` handlers with `velocity` 0 and never `"noteOff"` handlers, so a
+    handler that ends notes must treat it as a release, as `expectMidiBalance`
+    does. — [cite: packages/core/src/compile/emit.ts :: `const nibble = MIDI_STATUS_NIBBLE[eventType]!;`]
   - `"cc"` (control change) — `{ channel, controller, value, atSample }`
-  - `"pitchBend"` — `{ channel, value, atSample }` (value is 14-bit signed)
+  - `"pitchBend"` — `{ channel, value, atSample }`; `value` is unsigned 14-bit,
+    0..16383, with the wheel at rest (no bend) at 8192. `node.midi.<name>.send`
+    and an outbound `emitIf` take the same range. — [cite: packages/core/src/midiWire.ts :: `value: data1 | (data2 << 7)`]
   - `"programChange"` — `{ channel, program, atSample }`
   - `"channelPressure"` — `{ channel, pressure, atSample }`
   - `"aftertouch"` (poly key pressure) — `{ channel, note, pressure, atSample }`
@@ -534,9 +540,9 @@ const hz = state.f32(440).named();
 const gate = state.f32(0).named();
 const phase = state.f32(0).named();
 process(() => {
-  keys.onEvent("noteOn", ({ note }) => {
+  keys.onEvent("noteOn", ({ note, velocity }) => {
     hz.write(exp(f32(note - 69) * (Math.LN2 / 12)) * 440);
-    gate.write(1);
+    gate.write(f32(velocity > 0)); // a velocity-0 noteOn is a release
   });
   keys.onEvent("noteOff", () => gate.write(0));
   forSample((i) => {
