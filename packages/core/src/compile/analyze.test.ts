@@ -685,3 +685,88 @@ test("`analyze`: a sysex emit reading past its own source buffer is rejected at 
   };
   expect(analyze(graph).some((d) => d.id === "sysex-emit-exceeds-chunk")).toBe(true);
 });
+
+// A message field read reused across nested products: one node object, reached
+// along 2^levels paths from the statement that stores it.
+function nestedFieldProducts(levels: number): { graph: CapturedGraph; reads: () => number } {
+  let count = 0;
+  const field: AstNode = {
+    kind: "messageFieldRead",
+    name: "ctrl",
+    field: "value",
+    wireType: "f32",
+  };
+  const base = { kind: "add", type: "f32", rhs: { kind: "literal", type: "f32", value: 0 } };
+  Object.defineProperty(base, "lhs", {
+    enumerable: true,
+    get: () => {
+      count++;
+      return field;
+    },
+  });
+  let value = base as AstNode;
+  for (let n = 0; n < levels; n++) value = { kind: "mul", type: "f32", lhs: value, rhs: value };
+  const graph: CapturedGraph = {
+    declarations: [
+      { kind: "state", name: "s", type: "f32", initial: 0 },
+      // Smaller than a SIMD window, so the SIMD fit check walks every expression.
+      { kind: "buffer", name: "tiny", type: "f32", size: 2 },
+      { kind: "message", name: "ctrl", capacity: 16, fields: [{ name: "value", wireType: "f32" }] },
+    ],
+    statements: [
+      {
+        kind: "messageOnReceive",
+        name: "ctrl",
+        body: [{ kind: "stateStore", type: "f32", name: "s", value }],
+      },
+    ],
+  };
+  return { graph, reads: () => count };
+}
+
+test("`analyze` reads below nested reuse a fixed number of times, whatever its depth", () => {
+  const reads = (levels: number): number => {
+    const nested = nestedFieldProducts(levels);
+    expect(analyze(nested.graph)).toEqual([]);
+    return nested.reads();
+  };
+  expect(reads(16)).toBe(reads(2));
+});
+
+test("`analyze` reports a field read once outside its handler, also when the handler reads the same node", () => {
+  const field: AstNode = {
+    kind: "messageFieldRead",
+    name: "ctrl",
+    field: "value",
+    wireType: "f32",
+  };
+  const squared: AstNode = { kind: "mul", type: "f32", lhs: field, rhs: field };
+  const graph: CapturedGraph = {
+    declarations: [
+      { kind: "audioOutput", name: "main", channels: 1 },
+      { kind: "state", name: "s", type: "f32", initial: 0 },
+      { kind: "message", name: "ctrl", capacity: 16, fields: [{ name: "value", wireType: "f32" }] },
+    ],
+    statements: [
+      {
+        kind: "messageOnReceive",
+        name: "ctrl",
+        body: [{ kind: "stateStore", type: "f32", name: "s", value: squared }],
+      },
+      {
+        kind: "forSample",
+        stride: 1,
+        body: [
+          {
+            kind: "audioOutWrite",
+            portName: "main",
+            channel: 0,
+            offset: { kind: "loopCounter" },
+            value: squared,
+          },
+        ],
+      },
+    ],
+  };
+  expect(analyze(graph).filter((d) => d.id === "handler-field-escape")).toHaveLength(1);
+});

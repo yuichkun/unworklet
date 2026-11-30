@@ -87,135 +87,143 @@ function walkSampleLoops(body: readonly AstNode[], diagnostics: DiagnosticEntry[
  * type mismatch that slipped past TS (e.g. a `Node<'f32'>` and a `Node<'i32'>`
  * as the two branches).
  */
-function walkForTypeErrors(node: AstNode, diagnostics: DiagnosticEntry[]): void {
-  switch (node.kind) {
-    case "mul":
-    case "add":
-    case "sub":
-    case "div":
-    case "mod":
-    case "pow":
-    case "max":
-    case "min":
-    case "eq":
-    case "lt":
-    case "gt":
-    case "lte":
-    case "gte":
-    case "and":
-    case "or":
-      walkForTypeErrors(node.lhs, diagnostics);
-      walkForTypeErrors(node.rhs, diagnostics);
-      break;
-    case "abs":
-    case "neg":
-    case "not":
-    case "sqrt":
-    case "floor":
-    case "ceil":
-    case "frac":
-    case "sin":
-    case "cos":
-    case "tan":
-    case "exp":
-    case "log":
-    case "tanh":
-    case "convert":
-      walkForTypeErrors(node.value, diagnostics);
-      break;
-    case "clamp":
-      walkForTypeErrors(node.x, diagnostics);
-      walkForTypeErrors(node.lo, diagnostics);
-      walkForTypeErrors(node.hi, diagnostics);
-      break;
-    case "select": {
-      const thenType = inferAstType(node.ifTrue);
-      const elseType = inferAstType(node.ifFalse);
-      if (thenType !== elseType) {
-        diagnostics.push({
-          id: "select-branch-type-mismatch",
-          severity: "error",
-          message: `unworklet: select branches have mismatched scalar types ('${thenType}' vs '${elseType}') — WASM select requires both branches to be the same type. (stable ID 'select-branch-type-mismatch')`,
-        });
+function walkForTypeErrors(statements: readonly AstNode[], diagnostics: DiagnosticEntry[]): void {
+  // Reused DSL Nodes make the statements a DAG; walking it as a tree would
+  // check a node once per path to it.
+  const visited = new Set<AstNode>();
+  const walk = (node: AstNode): void => {
+    if (visited.has(node)) return;
+    visited.add(node);
+    switch (node.kind) {
+      case "mul":
+      case "add":
+      case "sub":
+      case "div":
+      case "mod":
+      case "pow":
+      case "max":
+      case "min":
+      case "eq":
+      case "lt":
+      case "gt":
+      case "lte":
+      case "gte":
+      case "and":
+      case "or":
+        walk(node.lhs);
+        walk(node.rhs);
+        break;
+      case "abs":
+      case "neg":
+      case "not":
+      case "sqrt":
+      case "floor":
+      case "ceil":
+      case "frac":
+      case "sin":
+      case "cos":
+      case "tan":
+      case "exp":
+      case "log":
+      case "tanh":
+      case "convert":
+        walk(node.value);
+        break;
+      case "clamp":
+        walk(node.x);
+        walk(node.lo);
+        walk(node.hi);
+        break;
+      case "select": {
+        const thenType = inferAstType(node.ifTrue);
+        const elseType = inferAstType(node.ifFalse);
+        if (thenType !== elseType) {
+          diagnostics.push({
+            id: "select-branch-type-mismatch",
+            severity: "error",
+            message: `unworklet: select branches have mismatched scalar types ('${thenType}' vs '${elseType}') — WASM select requires both branches to be the same type. (stable ID 'select-branch-type-mismatch')`,
+          });
+        }
+        walk(node.cond);
+        walk(node.ifTrue);
+        walk(node.ifFalse);
+        break;
       }
-      walkForTypeErrors(node.cond, diagnostics);
-      walkForTypeErrors(node.ifTrue, diagnostics);
-      walkForTypeErrors(node.ifFalse, diagnostics);
-      break;
+      case "audioInRead":
+      case "paramAt":
+        walk(node.offset);
+        break;
+      case "audioOutWrite":
+        walk(node.offset);
+        walk(node.value);
+        break;
+      case "stateStore":
+        walk(node.value);
+        break;
+      case "bufferRead":
+        walk(node.index);
+        break;
+      case "bufferReadInterpolated":
+        walk(node.pos);
+        break;
+      case "payloadFieldRead":
+        walk(node.index);
+        break;
+      case "payloadFieldLength":
+        break;
+      case "bufferCopyFrom":
+        // No child expressions (= bufferName / messageName / field are strings).
+        break;
+      case "bufferWrite":
+        walk(node.index);
+        walk(node.value);
+        break;
+      case "forSample":
+      case "forIndex":
+      case "messageOnReceive":
+      case "everyNSamples":
+      case "midiOnEvent":
+        for (const child of node.body) walk(child);
+        break;
+      case "eventEmitIf":
+        walk(node.cond);
+        walk(node.atSample);
+        for (const field of node.fields) {
+          walk(field.value);
+          if (field.length !== undefined) walk(field.length);
+        }
+        break;
+      case "vecConst":
+        for (const l of node.lanes) walk(l);
+        break;
+      case "vecSplat":
+      case "vecLane":
+      case "vecSumLanes":
+        walk(node.value);
+        break;
+      case "vecAdd":
+      case "vecSub":
+      case "vecMul":
+      case "vecDiv":
+        walk(node.lhs);
+        walk(node.rhs);
+        break;
+      case "bufferLoadVec":
+        walk(node.offset);
+        break;
+      case "bufferStoreVec":
+        walk(node.offset);
+        walk(node.value);
+        break;
+      case "literal":
+      case "loopCounter":
+      case "stateLoad":
+      case "messageFieldRead":
+      case "noiseSourceNext":
+        break;
     }
-    case "audioInRead":
-    case "paramAt":
-      walkForTypeErrors(node.offset, diagnostics);
-      break;
-    case "audioOutWrite":
-      walkForTypeErrors(node.offset, diagnostics);
-      walkForTypeErrors(node.value, diagnostics);
-      break;
-    case "stateStore":
-      walkForTypeErrors(node.value, diagnostics);
-      break;
-    case "bufferRead":
-      walkForTypeErrors(node.index, diagnostics);
-      break;
-    case "bufferReadInterpolated":
-      walkForTypeErrors(node.pos, diagnostics);
-      break;
-    case "payloadFieldRead":
-      walkForTypeErrors(node.index, diagnostics);
-      break;
-    case "payloadFieldLength":
-      break;
-    case "bufferCopyFrom":
-      // No child expressions (= bufferName / messageName / field are strings).
-      break;
-    case "bufferWrite":
-      walkForTypeErrors(node.index, diagnostics);
-      walkForTypeErrors(node.value, diagnostics);
-      break;
-    case "forSample":
-    case "forIndex":
-    case "messageOnReceive":
-    case "everyNSamples":
-    case "midiOnEvent":
-      for (const child of node.body) walkForTypeErrors(child, diagnostics);
-      break;
-    case "eventEmitIf":
-      walkForTypeErrors(node.cond, diagnostics);
-      walkForTypeErrors(node.atSample, diagnostics);
-      for (const field of node.fields) {
-        walkForTypeErrors(field.value, diagnostics);
-        if (field.length !== undefined) walkForTypeErrors(field.length, diagnostics);
-      }
-      break;
-    case "vecConst":
-      for (const l of node.lanes) walkForTypeErrors(l, diagnostics);
-      break;
-    case "vecSplat":
-    case "vecLane":
-    case "vecSumLanes":
-      walkForTypeErrors(node.value, diagnostics);
-      break;
-    case "vecAdd":
-    case "vecSub":
-    case "vecMul":
-    case "vecDiv":
-      walkForTypeErrors(node.lhs, diagnostics);
-      walkForTypeErrors(node.rhs, diagnostics);
-      break;
-    case "bufferLoadVec":
-      walkForTypeErrors(node.offset, diagnostics);
-      break;
-    case "bufferStoreVec":
-      walkForTypeErrors(node.offset, diagnostics);
-      walkForTypeErrors(node.value, diagnostics);
-      break;
-    case "literal":
-    case "loopCounter":
-    case "stateLoad":
-    case "messageFieldRead":
-    case "noiseSourceNext":
-      break;
-  }
+  };
+  for (const statement of statements) walk(statement);
 }
 
 // The strides allowed for forSample.byN(stride) = powers of two that evenly
@@ -451,20 +459,30 @@ function walkHandlerFieldEscape(
   nodes: readonly AstNode[],
   scope: HandlerScope,
   diagnostics: DiagnosticEntry[],
+  // The nodes already checked in `scope`. Reused DSL Nodes make the statements
+  // a DAG, and a node reached again in the same scope gets the same verdict.
+  checked: Set<AstNode>,
 ): void {
   for (const node of nodes) {
+    if (checked.has(node)) continue;
+    checked.add(node);
     checkHandlerFieldEscape(node, scope, diagnostics);
-    walkHandlerFieldEscape(exprChildren(node), scope, diagnostics);
+    walkHandlerFieldEscape(exprChildren(node), scope, diagnostics, checked);
     if (node.kind === "messageOnReceive") {
-      walkHandlerFieldEscape(node.body, { kind: "message", name: node.name }, diagnostics);
+      walkHandlerFieldEscape(
+        node.body,
+        { kind: "message", name: node.name },
+        diagnostics,
+        new Set(),
+      );
     } else if (node.kind === "midiOnEvent") {
-      walkHandlerFieldEscape(node.body, { kind: "midi", port: node.port }, diagnostics);
+      walkHandlerFieldEscape(node.body, { kind: "midi", port: node.port }, diagnostics, new Set());
     } else if (
       node.kind === "forSample" ||
       node.kind === "forIndex" ||
       node.kind === "everyNSamples"
     ) {
-      walkHandlerFieldEscape(node.body, scope, diagnostics);
+      walkHandlerFieldEscape(node.body, scope, diagnostics, checked);
     }
   }
 }
@@ -544,7 +562,12 @@ function walkVecBufferFit(
   );
   if (undersized.size === 0) return;
   const seen = new Set<string>();
+  // Reused DSL Nodes make the statements a DAG; walking it as a tree would
+  // visit a node once per path to it.
+  const visited = new Set<AstNode>();
   const visit = (node: AstNode): void => {
+    if (visited.has(node)) return;
+    visited.add(node);
     if (
       (node.kind === "bufferLoadVec" || node.kind === "bufferStoreVec") &&
       undersized.has(node.name) &&
@@ -598,10 +621,8 @@ export function analyze(graph: CapturedGraph): DiagnosticEntry[] {
   checkPayloadFieldLimit(graph, diagnostics);
   walkSysexBufferFit(graph, graph.statements, diagnostics);
   walkVecBufferFit(graph, graph.statements, diagnostics);
-  walkHandlerFieldEscape(graph.statements, null, diagnostics);
+  walkHandlerFieldEscape(graph.statements, null, diagnostics, new Set());
   walkSampleLoops(graph.statements, diagnostics);
-  for (const stmt of graph.statements) {
-    walkForTypeErrors(stmt, diagnostics);
-  }
+  walkForTypeErrors(graph.statements, diagnostics);
   return diagnostics;
 }
