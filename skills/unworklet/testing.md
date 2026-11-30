@@ -17,6 +17,11 @@ explicit alternative — see `dsl.md`). Either way it reduces to a
 Cite `packages/test/package.json` (exports `.` + `./extend`), `packages/offline/package.json` (exports `.`).
 
 - `@unworklet/offline` → `renderOffline`, `encodeWav`, `decodeWav` (+ types).
+  `encodeWav(channels, sampleRate, { bitDepth? })` writes 32-bit float by default,
+  bit-exact; an integer `bitDepth` (`"8"` / `"16"` / `"24"` / `"32"`) stores
+  `sample × 2^(bits − 1)`, rounded and clamped (8-bit unsigned around 128), the
+  scale `expectAudioMatchesGolden` divides by. `decodeWav` returns integer PCM as
+  the stored integers. ([cite: packages/offline/src/encodeWav.ts :: `function toIntegerPcm(`])
 - `@unworklet/test` → all plain matchers + `sine` / `midi` / etc. helpers.
 - `@unworklet/test/extend` → side-effect import; registers the 19 chain matchers via `expect.extend`.
 - `@unworklet/test` peer-deps `vitest@^3 || ^4` and `@unworklet/core` (it imports `expect` from `vitest`).

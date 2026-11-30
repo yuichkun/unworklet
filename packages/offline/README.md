@@ -100,7 +100,9 @@ any working directory once both packages are installed.
 ## Also exported
 
 - `encodeWav(channels, sampleRate, opts?)` / `decodeWav(bytes)` — 8/16/24/32-bit
-  integer and 32f/64 float PCM WAV (`opts.bitDepth`, default `"32f"`).
+  integer and 32f/64 float PCM WAV (`opts.bitDepth`, default `"32f"`). An integer
+  depth stores `sample × 2^(bits − 1)`, rounded and clamped (8-bit is unsigned
+  around 128); `decodeWav` returns integer PCM as those stored integers.
 
 ## Related packages
 
