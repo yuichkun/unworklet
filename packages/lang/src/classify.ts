@@ -181,10 +181,7 @@ function isLoweredNodeValue(checker: ts.TypeChecker, node: ts.Node): boolean {
   if (ts.isBinaryExpression(node) && isSugarBinaryOperator(node.operatorToken.kind)) {
     return isDspExpr(checker, node.left) || isDspExpr(checker, node.right);
   }
-  if (
-    ts.isPrefixUnaryExpression(node) &&
-    (node.operator === ts.SyntaxKind.MinusToken || node.operator === ts.SyntaxKind.ExclamationToken)
-  ) {
+  if (ts.isPrefixUnaryExpression(node) && isSugarPrefixOperator(node.operator)) {
     return isDspExpr(checker, node.operand);
   }
   if (ts.isConditionalExpression(node)) return isDspExpr(checker, node.condition);
@@ -317,6 +314,15 @@ export function isSugarBinaryOperator(kind: ts.SyntaxKind): boolean {
   }
 }
 
+/** The sugar prefix operators the operator pass lowers: `-x` → `neg(x)`, `!x` → `not(x)`, `+x` → `x`. */
+export function isSugarPrefixOperator(kind: ts.PrefixUnaryOperator): boolean {
+  return (
+    kind === ts.SyntaxKind.MinusToken ||
+    kind === ts.SyntaxKind.ExclamationToken ||
+    kind === ts.SyntaxKind.PlusToken
+  );
+}
+
 /**
  * Whether `node` is — or will lower to — a `Node<T>`. A bare `Node` / `State` is
  * one directly; an operator / index / sugar-helper-call expression becomes one
@@ -346,10 +352,7 @@ function computeDspExpr(checker: ts.TypeChecker, node: ts.Node): boolean {
   if (ts.isBinaryExpression(node) && isSugarBinaryOperator(node.operatorToken.kind)) {
     return isDspExpr(checker, node.left) || isDspExpr(checker, node.right);
   }
-  if (
-    ts.isPrefixUnaryExpression(node) &&
-    (node.operator === ts.SyntaxKind.MinusToken || node.operator === ts.SyntaxKind.ExclamationToken)
-  ) {
+  if (ts.isPrefixUnaryExpression(node) && isSugarPrefixOperator(node.operator)) {
     return isDspExpr(checker, node.operand);
   }
   if (ts.isConditionalExpression(node)) return isDspExpr(checker, node.condition);

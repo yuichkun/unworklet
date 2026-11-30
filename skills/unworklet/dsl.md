@@ -114,7 +114,7 @@ same way as arithmetic inside the helper.
 | --------------------------------------- | -------------------------------------- |
 | `a + b` `a - b` `a * b` `a / b` `a % b` | `add` `sub` `mul` `div` `mod` `(a, b)` |
 | `a ** b`                                | `pow(a, b)`                            |
-| `-a` `!b`                               | `neg(a)` `not(b)`                      |
+| `-a` `!b` `+a`                          | `neg(a)` `not(b)` `a`                  |
 | `a == b` / `a === b`                    | `eq(a, b)`                             |
 | `a != b` / `a !== b`                    | `not(eq(a, b))`                        |
 | `a < b` `a > b` `a <= b` `a >= b`       | `lt` `gt` `lte` `gte` `(a, b)`         |
@@ -129,7 +129,7 @@ The editor plugin and `unworklet-tsc` use the same helper bindings and preserve
 diagnostics on authored calls and operands.
 Type-only imports keep their type roles when a generated helper uses the same name.
 
-Closed operator set: [cite: packages/lang/src/classify.ts :: `export function isSugarBinaryOperator(`] (`isSugarBinaryOperator`). Method chains
+Closed operator sets: [cite: packages/lang/src/classify.ts :: `export function isSugarBinaryOperator(`] (`isSugarBinaryOperator`) and [cite: packages/lang/src/classify.ts :: `export function isSugarPrefixOperator(`] (`isSugarPrefixOperator`). Method chains
 interoperate with operators in the same body (core `Node` methods classify as
 DSP): `raw.mul(I32_SCALE).tanh()`, `shaped.sub(dcPrev * DC_POLE)`.
 

@@ -3,6 +3,7 @@
  * lowering. The category covers:
  *
  *   -x        → neg(x)            (prefix minus, type-directed)
+ *   +x        → x                 (prefix plus, the identity)
  *   !b        → not(b)            (logical, bool-only in core)
  *   a != b    → not(eq(a, b))     (negated equality)
  *   c ? x : y → select(c, x, y)   (with bare-State branch auto-read)
@@ -168,6 +169,37 @@ test("neg: structural — input * -K == mul(input, -K) (no neg call emitted)", a
   await expectSameLowering(
     mono("const K = 3;", `out.ch(0).at(i).write(input.ch(0).at(i) * -K);`),
     mono("const K = 3;", `out.ch(0).at(i).write(mul(input.ch(0).at(i), -K));`),
+  );
+});
+
+// ───────────────────────────────────────────────────────────────────────────
+// plus (+x)
+// ───────────────────────────────────────────────────────────────────────────
+
+test("plus: +a * 2 keeps the value of a (JS ToNumber of a Node would give NaN)", async () => {
+  const x = ramp();
+  const got = await renderRamp(`out.ch(0).at(i).write(+input.ch(0).at(i) * 2);`);
+  for (let n = 0; n < N; n++) expect(got[n]).toBe(f32(x[n]! * 2));
+});
+
+test("plus: structural — +a * 2 == mul(a, 2)", async () => {
+  await expectSameLowering(
+    mono("", `out.ch(0).at(i).write(+input.ch(0).at(i) * 2);`),
+    mono("", `out.ch(0).at(i).write(mul(input.ch(0).at(i), 2));`),
+  );
+});
+
+test("plus: bare-State operand reads (+s == s.read())", async () => {
+  await expectSameLowering(
+    mono("const s = state.f32(0).named('s');", `out.ch(0).at(i).write(+s);`),
+    mono("const s = state.f32(0).named('s');", `out.ch(0).at(i).write(s.read());`),
+  );
+});
+
+test("plus: build-time number stays JS (input * +K == mul(input, +K))", async () => {
+  await expectSameLowering(
+    mono("const K = 3;", `out.ch(0).at(i).write(input.ch(0).at(i) * +K);`),
+    mono("const K = 3;", `out.ch(0).at(i).write(mul(input.ch(0).at(i), +K));`),
   );
 });
 

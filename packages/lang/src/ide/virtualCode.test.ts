@@ -135,6 +135,16 @@ test("unary minus and logical not lower; ternary lowers to select", () => {
   expect(bnot).toContain("not(b.read())");
 });
 
+test("unary plus on a DSP value lowers to its operand; on a number it stays", () => {
+  const c = code(
+    mono(
+      "const s = state.f32(0).named();\nconst K = 3;\n",
+      `out.ch(0)[i] = +input.ch(0)[i] * +K + +s;`,
+    ),
+  );
+  expect(c).toContain("add(mul(input.ch(0).at(i), +K), s.read())");
+});
+
 test("number op number is NOT lowered (stays build-time JS)", () => {
   const c = code(mono("", `out.ch(0)[i] = input.ch(0)[i] * (2 + 3);`));
   expect(c).toContain("mul(input.ch(0).at(i), (2 + 3))");
