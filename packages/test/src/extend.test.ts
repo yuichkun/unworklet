@@ -176,10 +176,10 @@ test("`toHavePeakAtSample` (chain) happy + fail", () => {
   expect(() => expect(monoResult(impulseBuf)).toHavePeakAtSample(0)).toThrow(/peak/);
 });
 
-test("`toHaveGainAtFreq` (chain) happy + fail (tolerance 2 dB accepts spectral leakage)", () => {
+test("`toHaveGainAtFreq` (chain) happy + fail", () => {
   const fullScale = new Float32Array(1024);
   for (let i = 0; i < 1024; i++) fullScale[i] = Math.sin((2 * Math.PI * 1000 * i) / 48000);
-  expect(monoResult(fullScale)).toHaveGainAtFreq(1000, 0, 2);
+  expect(monoResult(fullScale)).toHaveGainAtFreq(1000, 0, 0.001);
   const half = new Float32Array(1024);
   for (let i = 0; i < 1024; i++) half[i] = Math.sin((2 * Math.PI * 1000 * i) / 48000) * 0.5;
   expect(() => expect(monoResult(half)).toHaveGainAtFreq(1000, 0, 2)).toThrow(/gain/);

@@ -137,7 +137,9 @@ rendered.
 Cite `packages/test/src/index.ts`. `result` = `RenderOfflineResult` (a hand-built
 result-shaped object is also accepted — `diagnostics` is optional on the matcher
 input side, exported as `RenderResultLike`). All throw on failure; `void` return
-unless noted.
+unless noted. They also throw, instead of passing, on an argument no assertion
+can use: a NaN, infinite or negative tolerance, a NaN or infinite threshold or
+expected sample position, or a NaN `expectedDb`.
 
 Audio compare:
 
@@ -154,13 +156,13 @@ Level / stability:
 - `expectRmsUnder(result, dbfs: number)` — RMS < dBFS. ([cite: packages/test/src/index.ts :: `export function expectRmsUnder(`])
 - `expectMaster(result, opts?: { peakDbfs?: number; rmsDbfs?: number })` — defaults peak `-0.1`, rms `-14`; always also NaN-checks. ([cite: packages/test/src/index.ts :: `export function expectMaster(`])
 - `expectSilence(result, opts?: { tolerance?: number })` — every sample 0 ± tol (default 0). ([cite: packages/test/src/index.ts :: `export function expectSilence(`])
-- `expectDcOffsetUnder(result, threshold: number)` — |mean| per channel < threshold. ([cite: packages/test/src/index.ts :: `export function expectDcOffsetUnder(`])
+- `expectDcOffsetUnder(result, threshold: number)` — |mean| per channel < threshold; `threshold` must be finite and > 0. ([cite: packages/test/src/index.ts :: `export function expectDcOffsetUnder(`])
 
 Timing / spectrum (single-port; multichannel needs `channel`):
 
 - `expectPeakAtSample(result, expectedAtSample: number, opts?: { tolerance?: number; port?: string })` — index of max|x|; multi-PORT needs `port`. ([cite: packages/test/src/index.ts :: `export function expectPeakAtSample(`])
 - `expectLatency(result, expectedSamples: number, opts?: { tolerance?: number; channel?: number })` — impulse delay; single-port; multichannel needs `channel`. ([cite: packages/test/src/index.ts :: `export function expectLatency(`])
-- `expectGainAtFreq(result, freqHz: number, expectedDb: number, tolerance: number, opts?: { channel?: number })` — internal FFT; DC uses the absolute mean amplitude without the positive-frequency doubling factor; `tolerance` is the POSITIONAL 4th arg; single-port; multichannel needs `channel`. ([cite: packages/test/src/index.ts :: `export function expectGainAtFreq(`])
+- `expectGainAtFreq(result, freqHz: number, expectedDb: number, tolerance: number, opts?: { channel?: number })` — the level at `freqHz` in dB relative to amplitude 1 (a full-scale sine reads 0 dB). A nonzero `freqHz` is a Hann-weighted least-squares sine fit at exactly that frequency, plus a constant: a pure tone reads its amplitude wherever it falls between FFT bins, a DC offset does not count, and the channel must hold at least one cycle of `freqHz` (fewer samples throw). `freqHz` 0 reads the absolute mean (DC). `expectedDb` `-Infinity` passes only for a level of exactly 0. `tolerance` is the POSITIONAL 4th arg; single-port; multichannel needs `channel`. ([cite: packages/test/src/index.ts :: `export function expectGainAtFreq(`])
 
 Events / MIDI / state:
 
@@ -169,7 +171,7 @@ Events / MIDI / state:
 - `expectEventCount(result, name: string, expectedCount: number)`. ([cite: packages/test/src/index.ts :: `export function expectEventCount(`])
 - `expectStateMatches(result, expectedSnapshot: Uint8Array)` — byte-exact snapshot blob. ([cite: packages/test/src/index.ts :: `export function expectStateMatches(`])
 - `expectMidiOut(result, portName: string, expectedMidiEvents: ExpectedMidiEvent[], opts?: { tolerance?: number })` — ordered MIDI on a `midiOutput` / `event.midi({to})` port. `ExpectedMidiEvent = MidiEvent & { atSample?: number }` (omit `atSample` = ignore timing). ([cite: packages/test/src/index.ts :: `export function expectMidiOut(`], [cite: packages/test/src/index.ts :: `export type ExpectedMidiEvent =`])
-- `expectMidiBalance(result, portName: string, opts?: { hangingNotes?: number })` — noteOn/noteOff balance; a velocity-zero noteOn terminates a note just like noteOff; an unmatched termination always fails. `hangingNotes` is an upper bound (default `0`) on unclosed noteOns; there is no "unlimited" sentinel — passing `-1` / `Infinity` does not disable the check and will still fail. If you only want to observe the count without asserting a bound, skip this matcher and read `result.events.filter((e) => e.name === portName && e.payload.type === "noteOn").length` directly. ([cite: packages/test/src/index.ts :: `export function expectMidiBalance(`])
+- `expectMidiBalance(result, portName: string, opts?: { hangingNotes?: number })` — noteOn/noteOff balance; a velocity-zero noteOn terminates a note just like noteOff; an unmatched termination always fails. `hangingNotes` is an integer upper bound (default `0`) on unclosed noteOns; there is no "unlimited" sentinel — `-1`, `Infinity`, `NaN` or a fraction throws. If you only want to observe the count without asserting a bound, skip this matcher and read `result.events.filter((e) => e.name === portName && e.payload.type === "noteOn").length` directly. ([cite: packages/test/src/index.ts :: `export function expectMidiBalance(`])
 
 `SnapshotOptions = { snapshotPath?: string; snapshotName?: string; sampleRate?: number; tolerance?: number; port?: string }` ([cite: packages/test/src/index.ts :: `export type SnapshotOptions =`]). Precedence: `snapshotPath` > `snapshotName` > auto-infer from test name. Chain-form automatic names count assertions within each test and reset for retries, repeats, and watch reruns. Concurrent tests should use the test context’s `expect`.
 

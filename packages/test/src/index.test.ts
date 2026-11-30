@@ -4,7 +4,7 @@
  * Each export gets a happy-path test followed by a fail-path test.
  */
 
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -618,18 +618,66 @@ test("`expectDcOffsetUnder`: empty channel (= length 0) = mean 0 = pass", () => 
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━ expectGainAtFreq ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-test("`expectGainAtFreq`: pure tone amplitude 1 = 0 dB ± 2 dB passes (= spectral leakage tolerance)", () => {
-  // sine 1000 Hz amplitude 1 / 1024 samples @ 48k, bin 21 is near 1000 Hz.
-  // When freqHz does not land exactly on a bin center, spectral leakage spreads
-  // amplitude across adjacent bins — 2 dB tolerance covers this.
-  const buf = sine({ freqHz: 1000, durationSamples: 1024, sampleRate: 48000, amplitude: 1 });
-  expect(() => expectGainAtFreq(monoResult(buf), 1000, 0, 2)).not.toThrow();
+test.each([1024, 4096, 24000, 48000])(
+  "`expectGainAtFreq`: a pure tone reads its level wherever it falls between FFT bins (%i samples)",
+  (length) => {
+    const binHz = 48000 / length;
+    const between = (hz: number, offset: number): number =>
+      (Math.floor(hz / binHz) + offset) * binHz;
+    for (const freqHz of [
+      1000,
+      between(1000, 0.25),
+      between(1000, 0.5),
+      between(10000, 0.5),
+      3.5 * binHz,
+      24000 - 1.5 * binHz,
+    ]) {
+      for (const [amplitude, db] of [
+        [1, 0],
+        [0.5, -6.020599913],
+      ] as const) {
+        const buf = sine({
+          freqHz,
+          durationSamples: length,
+          sampleRate: 48000,
+          amplitude,
+          phase: 1,
+        });
+        expectGainAtFreq(monoResult(buf), freqHz, db, 0.001);
+      }
+    }
+  },
+);
+
+test("`expectGainAtFreq`: a DC offset does not count toward a nonzero frequency", () => {
+  const offset = dc(4096, 0.5);
+  expect(() => expectGainAtFreq(monoResult(offset), 15, -6.02, 0.1)).toThrow(/gain/);
+  expectGainAtFreq(monoResult(offset), 0, -6.020599913, 0.001);
+  const freqHz = (85.5 * 48000) / 4096;
+  const tone = sine({ freqHz, durationSamples: 4096, sampleRate: 48000 }).map((v) => v + 0.5);
+  expectGainAtFreq(monoResult(tone), freqHz, 0, 0.001);
 });
 
-test("`expectGainAtFreq`: amplitude 0.5 = -6 dB ± 2 dB passes", () => {
-  const buf = sine({ freqHz: 1000, durationSamples: 1024, sampleRate: 48000, amplitude: 0.5 });
-  expect(() => expectGainAtFreq(monoResult(buf), 1000, -6, 2)).not.toThrow();
+test("`expectGainAtFreq`: expected -Infinity dB matches only a frequency with no level", () => {
+  expectGainAtFreq(monoResult(silence(1024)), 1000, Number.NEGATIVE_INFINITY, 0);
+  const buf = sine({ freqHz: 1000, durationSamples: 1024, sampleRate: 48000, amplitude: 1e-6 });
+  expect(() => expectGainAtFreq(monoResult(buf), 1000, Number.NEGATIVE_INFINITY, 0)).toThrow(
+    /gain/,
+  );
 });
+
+test.each([
+  [1, 1000, 48],
+  [2, 1000, 48],
+  [4096, 10, 4800],
+])(
+  "`expectGainAtFreq`: %i samples hold under one cycle of %i Hz = throw",
+  (length, freqHz, needed) => {
+    expect(() => expectGainAtFreq(monoResult(dc(length, 0.5)), freqHz, -6.02, 100)).toThrow(
+      `expectGainAtFreq: port 'main' channel 0 has too few samples (${length}) to measure ${freqHz} Hz; a nonzero frequency needs at least one cycle (${needed} samples)`,
+    );
+  },
+);
 
 test("`expectGainAtFreq`: silence (= -Infinity dB) vs 0 dB expected = throw", () => {
   expect(() => expectGainAtFreq(monoResult(silence(1024)), 1000, 0, 1)).toThrow(/gain/);
@@ -655,19 +703,12 @@ test("`expectGainAtFreq`: empty channel = throw", () => {
   expect(() => expectGainAtFreq(result, 1000, 0, 1)).toThrow(/empty/);
 });
 
-test("`expectGainAtFreq`: frequency above Nyquist = throw", () => {
-  expect(() => expectGainAtFreq(monoResult(silence(1024)), 30000, 0, 1)).toThrow(/out of range/);
-});
-
-test("`expectGainAtFreq`: non-power-of-2 length (= L = 48000) pure tone amplitude 1 = 0 dB ± 1.5 dB regression", () => {
-  // L = 48000, sr = 48000, f = 1000 → nextPow2 = 65536 zero-padded, bin 1365 is
-  // near 1000 Hz (= bin freq = 999.756 Hz = -0.244 Hz offset). Normalizing by
-  // ch.length instead of zero-padded N causes leakage-induced amplitude error of
-  // -0.87 dB (sinc factor 0.905); normalizing by padded N causes an additional
-  // L/N = 0.732x underestimate = -3.57 dB, which fails the 1.5 dB tolerance.
-  const buf = sine({ freqHz: 1000, durationSamples: 48000, sampleRate: 48000, amplitude: 1 });
-  expect(() => expectGainAtFreq(monoResult(buf), 1000, 0, 1.5)).not.toThrow();
-});
+test.each([30000, 24000, -1, Number.NaN])(
+  "`expectGainAtFreq`: frequency %s outside [0, Nyquist) = throw",
+  (freqHz) => {
+    expect(() => expectGainAtFreq(monoResult(silence(1024)), freqHz, 0, 1)).toThrow(/out of range/);
+  },
+);
 
 test("`expectGainAtFreq`: multichannel + opts.channel not specified = throw (= prevents silent blind spot)", () => {
   const buf = sine({ freqHz: 1000, durationSamples: 1024, sampleRate: 48000, amplitude: 1 });
@@ -684,9 +725,9 @@ test("`expectGainAtFreq`: multichannel + opts.channel specified = analyzes the s
   expect(() => expectGainAtFreq(result, 1000, 0, 2, { channel: 1 })).toThrow(/gain/);
 });
 
-test("`expectGainAtFreq`: opts.channel out of range = throw", () => {
+test.each([5, -1, 0.5, Number.NaN])("`expectGainAtFreq`: opts.channel %s = throw", (channel) => {
   const buf = sine({ freqHz: 1000, durationSamples: 1024, sampleRate: 48000, amplitude: 1 });
-  expect(() => expectGainAtFreq(monoResult(buf), 1000, 0, 2, { channel: 5 })).toThrow(
+  expect(() => expectGainAtFreq(stereoResult(buf, buf), 1000, 0, 2, { channel })).toThrow(
     /out of range/,
   );
 });
@@ -734,8 +775,10 @@ test("`expectLatency`: multichannel + opts.channel specified = analyzes the spec
   expect(() => expectLatency(result, 0, { channel: 1 })).toThrow(/delay/);
 });
 
-test("`expectLatency`: opts.channel out of range = throw", () => {
-  expect(() => expectLatency(monoResult(impulse(8)), 0, { channel: 5 })).toThrow(/out of range/);
+test.each([5, -1, 0.5, Number.NaN])("`expectLatency`: opts.channel %s = throw", (channel) => {
+  expect(() => expectLatency(stereoResult(impulse(8), impulse(8)), 0, { channel })).toThrow(
+    /out of range/,
+  );
 });
 
 test("`expectLatency`: silent buffer + expectedSamples 0 = throw (= prevents mute regression false pass)", () => {
@@ -925,6 +968,92 @@ test("`expectLatency`: NaN = throw (= prevents false pass when maxIdx stays at i
 
 test("`expectDcOffsetUnder`: NaN = throw (= prevents false pass when mean = NaN >= threshold = false)", () => {
   expect(() => expectDcOffsetUnder(nanResult(), 0.001)).toThrow(/NaN/);
+});
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━ invalid numeric arguments (= every tolerance / threshold) ━━━━━━━━━━━━━━━━━━━━━━━━
+// The same comparisons are false for a NaN tolerance, threshold or expected value,
+// so each matcher rejects arguments no assertion can use before it looks at the audio.
+
+const loud = (): RenderResultLike => monoResult(filled(128, 0.9));
+const delayed = (): RenderResultLike => monoResult(impulse(8, { atSample: 3 }));
+const noteOut = (): RenderResultLike => ({
+  ...monoResult(silence(0)),
+  events: [{ name: "out", payload: midi.noteOn({ note: 60, velocity: 100 }), atSample: 100 }],
+});
+
+test.each([Number.NaN, Infinity, -Infinity, -1])(
+  "tolerance %s = throw from every matcher that takes one",
+  async (tolerance) => {
+    const invalid = /tolerance must be a finite number >= 0; got /;
+    expect(() => expectAudioMatches(loud(), [filled(128, 0)], { tolerance })).toThrow(invalid);
+    expect(() => expectAudioMatches(loud(), monoResult(filled(128, 0)), { tolerance })).toThrow(
+      invalid,
+    );
+    expect(() => expectAudioMatchesGolden(loud(), tmpWav([filled(128, 0)]), { tolerance })).toThrow(
+      invalid,
+    );
+    const snapshotPath = join(mkdtempSync(join(tmpdir(), "unworklet-tolerance-")), "s.wav");
+    await expect(expectAudioMatchesSnapshot(loud(), { snapshotPath, tolerance })).rejects.toThrow(
+      invalid,
+    );
+    expect(existsSync(snapshotPath)).toBe(false);
+    expect(() => expectSilence(loud(), { tolerance })).toThrow(invalid);
+    expect(() => expectPeakAtSample(delayed(), 0, { tolerance })).toThrow(invalid);
+    expect(() => expectLatency(delayed(), 0, { tolerance })).toThrow(invalid);
+    expect(() => expectGainAtFreq(loud(), 1000, 0, tolerance)).toThrow(invalid);
+    const timedNote = [{ ...midi.noteOn({ note: 60, velocity: 100 }), atSample: 0 }];
+    expect(() => expectMidiOut(noteOut(), "out", timedNote, { tolerance })).toThrow(invalid);
+  },
+);
+
+test.each([Number.NaN, Infinity, -Infinity])("dBFS threshold %s = throw", (dbfs) => {
+  const quiet = monoResult(filled(128, 0.01));
+  expect(() => expectPeakUnder(loud(), dbfs)).toThrow(/dbfs must be a finite number; got /);
+  expect(() => expectRmsUnder(loud(), dbfs)).toThrow(/dbfs must be a finite number; got /);
+  expect(() => expectMaster(loud(), { peakDbfs: dbfs })).toThrow(
+    /opts\.peakDbfs must be a finite number; got /,
+  );
+  expect(() => expectMaster(quiet, { rmsDbfs: dbfs })).toThrow(
+    /opts\.rmsDbfs must be a finite number; got /,
+  );
+});
+
+test.each([Number.NaN, Infinity, 0, -1])(
+  "`expectDcOffsetUnder`: threshold %s = throw",
+  (threshold) => {
+    expect(() => expectDcOffsetUnder(monoResult(filled(8, 0.5)), threshold)).toThrow(
+      `expectDcOffsetUnder: threshold must be a finite number > 0; got ${threshold}`,
+    );
+  },
+);
+
+test.each([Number.NaN, Infinity, -1, 1.5])(
+  "`expectMidiBalance`: opts.hangingNotes %s = throw",
+  (hangingNotes) => {
+    expect(() => expectMidiBalance(noteOut(), "out", { hangingNotes })).toThrow(
+      `expectMidiBalance: opts.hangingNotes must be an integer >= 0; got ${hangingNotes}`,
+    );
+  },
+);
+
+test.each([Number.NaN, Infinity])("expected sample position %s = throw", (position) => {
+  expect(() => expectPeakAtSample(delayed(), position)).toThrow(
+    `expectPeakAtSample: expectedAtSample must be a finite number; got ${position}`,
+  );
+  expect(() => expectLatency(delayed(), position)).toThrow(
+    `expectLatency: expectedSamples must be a finite number; got ${position}`,
+  );
+  expect(() =>
+    expectMidiOut(noteOut(), "out", [
+      { ...midi.noteOn({ note: 60, velocity: 100 }), atSample: position },
+    ]),
+  ).toThrow(`expectMidiOut: expected event 0 atSample must be a finite number; got ${position}`);
+});
+
+test("`expectGainAtFreq`: expectedDb NaN = throw", () => {
+  expect(() => expectGainAtFreq(loud(), 1000, Number.NaN, 1)).toThrow(
+    "expectGainAtFreq: expectedDb must be a number of dB; got NaN",
+  );
 });
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━ signal utilities (7 cases) ━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1456,7 +1585,7 @@ test.each([128, 100, 1])("DC amplitude is unity at length %i", (length) => {
   ).toThrow(/gain/);
 });
 
-test("first positive FFT bin keeps its one-sided amplitude", () => {
+test("a tone of one cycle per record reads its full amplitude, not the DC reading's", () => {
   const samples = Float32Array.from({ length: 128 }, (_, i) => Math.cos((2 * Math.PI * i) / 128));
   expectGainAtFreq(monoResult(samples), 48000 / 128, 0, 0.001);
 });
