@@ -5,7 +5,7 @@
  *   1. injects an anonymous `const __prev_N = state.<T>(0)` into the factory body,
  *   2. rewrites `$prev` → `__prev_N.read()`,
  *   3. wraps the body `(p) => e` → `(p) => { const __r = e; __prev_N.write(__r); return __r; }`.
- * The slot scalar T comes from the method's first `Node<T>` PARAMETER (default `f32`).
+ * The slot scalar T follows the method's return type (`slotScalar` in `passes/prev.ts`).
  *
  * Two oracles (see `../goldenHarness.ts`):
  *  - `expectSameLowering(sugar, explicit)` — the `explicit` form is hand-written
@@ -511,10 +511,11 @@ const s = instantiate(sg, { name: "s" });`,
 });
 
 test("STRUCT first param is `number` (build-time): slot type taken from 2nd, the Node<i32> param", async () => {
+  // `$prev * 2` has no typed operand, so the parameters decide.
   const sugar = mono(
     `
 const sg = defineSubgraph(() => ({
-  run: (k: number, x: Node<"i32">) => x + $prev,
+  run: (k: number, x: Node<"i32">) => $prev * 2,
 }));
 const s = instantiate(sg, { name: "s" });`,
     `out.ch(0).at(i).write(f32(0));`,
@@ -525,7 +526,7 @@ const sg = defineSubgraph(() => {
   const __prev_0 = state.i32(0);
   return {
     run: (k: number, x: Node<"i32">) => {
-      const __r = x.add(__prev_0.read());
+      const __r = __prev_0.read().mul(2);
       __prev_0.write(__r);
       return __r;
     },
@@ -956,6 +957,128 @@ const s = instantiate(sg, { name: "s" });`,
   expect(got[N - 1]!).toBeCloseTo(0.4, 3);
 });
 
+test("SEMANTIC $prev slot type from an un-annotated OPERATOR return (i32 param, f32 return)", async () => {
+  // Operator sugar is a TS error typed `number`, so the checker cannot type this
+  // return. Its typed operand f32(n) makes it f32, whatever the i32 param says.
+  const got = await renderMono(
+    `
+const smooth = defineSubgraph(() => ({
+  step: (n: Node<"i32">) => f32(n) * 0.5 + $prev * 0.5,
+}));
+const s = instantiate(smooth, { name: "s" });`,
+    `out.ch(0).at(i).write(s.step(i32(10)));`,
+    block(0),
+  );
+  expect(Array.from(got.slice(0, 4))).toEqual([5, 7.5, 8.75, 9.375]);
+});
+
+test("SEMANTIC $prev slot type through a prefix minus (-f32(n) * 0.5 is f32)", async () => {
+  const got = await renderMono(
+    `
+const smooth = defineSubgraph(() => ({
+  step: (n: Node<"i32">) => -f32(n) * 0.5 + $prev * 0.5,
+}));
+const s = instantiate(smooth, { name: "s" });`,
+    `out.ch(0).at(i).write(s.step(i32(10)));`,
+    block(0),
+  );
+  expect(Array.from(got.slice(0, 3))).toEqual([-5, -7.5, -8.75]);
+});
+
+test("SEMANTIC $prev slot type from the operand right of $prev (no param, i32 counter)", async () => {
+  const got = await renderMono(
+    `
+const counter = defineSubgraph(() => ({
+  next: () => ($prev + i32(1)),
+}));
+const c = instantiate(counter, { name: "c" });`,
+    `out.ch(0).at(i).write(f32(c.next()));`,
+    block(0),
+  );
+  expect(got[0]).toBe(1);
+  expect(got[N - 1]).toBe(N);
+});
+
+test("SEMANTIC $prev slot type from the typed branch of an un-annotated ternary", async () => {
+  // The true branch has no type of its own; the false branch f32(1) has one.
+  const gateOpen = block(1);
+  gateOpen[0] = 0;
+  const got = await renderMono(
+    `
+const env = defineSubgraph(() => ({
+  run: (gate: Node<"bool">) => gate ? $prev * 0.5 : f32(1),
+}));
+const e = instantiate(env, { name: "e" });`,
+    `out.ch(0).at(i).write(e.run(input.ch(0).at(i) > 0.5));`,
+    gateOpen,
+  );
+  expect(Array.from(got.slice(0, 4))).toEqual([1, 0.5, 0.25, 0.125]);
+});
+
+test("SEMANTIC a build-time ternary whose branches differ in type keeps the parameter's slot", async () => {
+  // The build keeps one branch of a JavaScript `?:`, so when the branches disagree
+  // neither type is known to be the return type, and the i32 parameter decides.
+  const got = await renderMono(
+    `
+const WIDE = false;
+const sg = defineSubgraph(() => ({
+  run: (n: Node<"i32">) => (WIDE ? f32(n) : n + $prev),
+}));
+const s = instantiate(sg, { name: "s" });`,
+    `out.ch(0).at(i).write(f32(s.run(i32(1))));`,
+    block(0),
+  );
+  expect(got[0]).toBe(1);
+  expect(got[N - 1]).toBe(N);
+});
+
+test("SEMANTIC $prev slot type of a `!` return is bool (a toggle)", async () => {
+  const got = await renderMono(
+    `
+const flip = defineSubgraph(() => ({
+  toggle: () => !$prev,
+}));
+const t = instantiate(flip, { name: "t" });`,
+    `out.ch(0).at(i).write(select(t.toggle(), f32(1), f32(0)));`,
+    block(0),
+  );
+  expect(Array.from(got.slice(0, 4))).toEqual([1, 0, 1, 0]);
+});
+
+test("SEMANTIC $prev slot type of a `||` return is bool (a latch)", async () => {
+  const pulse = block(0);
+  pulse[2] = 1;
+  const got = await renderMono(
+    `
+const latch = defineSubgraph(() => ({
+  seen: (x: Node<"f32">) => x > 0.5 || $prev,
+}));
+const l = instantiate(latch, { name: "l" });`,
+    `out.ch(0).at(i).write(select(l.seen(input.ch(0).at(i)), f32(1), f32(0)));`,
+    pulse,
+  );
+  expect(Array.from(got.slice(0, 5))).toEqual([0, 0, 1, 1, 1]);
+});
+
+test("SEMANTIC $prev slot type of a comparison return is bool (a one-call delay)", async () => {
+  const pulse = block(0);
+  pulse[2] = 1;
+  const got = await renderMono(
+    `
+const flag = state.f32(0).named("flag");
+const delay = defineSubgraph(() => ({
+  nonZero: (x: Node<"f32">) => {
+    flag.write(select($prev, f32(1), f32(0)));
+    return x != 0;
+  },
+}));
+const d = instantiate(delay, { name: "d" });`,
+    `d.nonZero(input.ch(0).at(i));\nout.ch(0).at(i).write(flag.read());`,
+    pulse,
+  );
+  expect(Array.from(got.slice(0, 5))).toEqual([0, 0, 0, 1, 0]);
+});
+
 // ───────────────────── slot-type edge cases (un-annotated / side-effect) ─────
 // $prev methods whose slot type cannot be read from a return-type annotation or a
 // resolvable return-expression type fall back through the parameter, then to f32.
@@ -1011,7 +1134,8 @@ const s = instantiate(sg, { name: "s" });`,
 
 test("STRUCT $prev method with a NON-Node return annotation ≡ explicit i32 slot", async () => {
   // A return-type annotation that is not a `Node<'X'>` brand cannot pin the slot, so
-  // the pass falls through to the i32 parameter. The explicit form spells the i32 slot.
+  // the pass reads the return expression, whose operand `x` is i32. The explicit form
+  // spells the i32 slot.
   const sugar = mono(
     `
 const sg = defineSubgraph(() => ({

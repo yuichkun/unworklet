@@ -227,8 +227,13 @@ port.emitIf(c, p);
 Inside a `defineSubgraph` method, `$prev` is that method's previous-call return
 value. Lowering injects a hidden `state` slot per method that uses it, rewrites
 `$prev` → `slot.read()`, and stores each return into the slot. The slot follows
-the method's return type, including single-quoted, double-quoted, and aliased
-`Node<T>` annotations. Generated names do not shadow authored bindings.
+the method's return type: its `Node<T>` annotation (single-quoted, double-quoted,
+or aliased), else the returned expression read through operator sugar
+(`() => $prev + i32(1)` counts in `i32`; a comparison or `!` gives `bool`), else
+the first `Node<T>` parameter, else `f32`. Annotate the return when the value
+comes from a local or helper written with operator sugar, which TypeScript types
+as `number`. — [cite: packages/lang/src/passes/prev.ts :: `function exprScalar(`]
+Generated names do not shadow authored bindings.
 
 ```ts
 const onepole = defineSubgraph((coef: Node<"f32">) => ({

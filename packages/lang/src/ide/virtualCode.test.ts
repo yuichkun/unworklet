@@ -213,6 +213,19 @@ process(() => { forSample((i) => { out.ch(0)[i] = input.ch(0)[i]; }); });`;
   expect(c).toContain('add(mul(coef, x), mul((sub(1, coef)), ($prev as Node<"f32">)))');
 });
 
+test("$prev's slot scalar follows an un-annotated operator return, not the param", () => {
+  const src = `const sg = defineSubgraph(() => ({
+  smooth: (n: Node<"i32">) => f32(n) * 0.5 + $prev * 0.5,
+  count: () => $prev + i32(1),
+}));
+const out = audioOutput({ channels: 1, name: "main" });
+const s = instantiate(sg, { name: "s" });
+process(() => { forSample((i) => { out.ch(0)[i] = 0; }); });`;
+  const c = code(src);
+  expect(c).toContain('add(mul(f32(n), 0.5), mul(($prev as Node<"f32">), 0.5))');
+  expect(c).toContain('add(($prev as Node<"i32">), i32(1))');
+});
+
 test("$prev's slot scalar follows a return annotation, not the param (bool param, f32 return)", () => {
   const src = `const decay = defineSubgraph(() => ({
   run: (trigger: Node<"bool">): Node<"f32"> => select(trigger, f32(1), $prev * 0.95),
