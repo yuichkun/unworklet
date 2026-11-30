@@ -392,6 +392,36 @@ test("event<T> emit inside a MIDI handler does not corrupt the drain (Ex8-style)
   expect(result.outputs.main![0]![0]).toBe(64); // last note wins
 });
 
+test("offline delivers MIDI events in time order, keeping array order for equal times", async () => {
+  const proc = defineProcessor(() => {
+    const keys = event.midi({ from: "main", name: "keys" });
+    const played = event<{ note: number }>({ to: "main", name: "played" });
+    return {
+      process: () => {
+        keys.onEvent("noteOn", ({ note, atSample }) => played.emitIf(true, { atSample, note }));
+      },
+    };
+  });
+  const noteOn = (note: number, atSample: number) => ({
+    name: "keys",
+    atSample,
+    payload: { type: "noteOn", channel: 0, note, velocity: 100 },
+  });
+  const result = await renderOffline(proc, {
+    sampleRate: 48000,
+    duration: 256 / 48000,
+    events: [noteOn(3, 100), noteOn(1, 10), noteOn(5, 200), noteOn(4, 100), noteOn(2, 50)],
+  });
+  // The handler runs in delivery order, so the emitted events record it.
+  expect(result.events.map((e) => [(e.payload as { note: number }).note, e.atSample])).toEqual([
+    [1, 10],
+    [2, 50],
+    [3, 100],
+    [4, 100],
+    [5, 72],
+  ]);
+});
+
 test("sysex bridge: ingest, rewrite device-id byte, re-emit (Ex9-style)", async () => {
   const MAX_SYSEX_LEN = 64;
   const bridge = defineProcessor(() => {

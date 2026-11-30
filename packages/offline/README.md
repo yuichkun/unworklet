@@ -100,6 +100,11 @@ any working directory once both packages are installed.
 | `profile?`           | snapshot profile to capture (default: union of all persistent)                    |
 | `restore?`           | initial state blob (migrated to the current schema before rendering)              |
 
+As in the browser, an input with fewer channels than its port repeats channel 0 in
+the others, param values are clamped to the declared `[min, max]`, and a `k-rate`
+param takes one value per quantum: the one at its first sample. `events` reach the
+processor in `atSample` order, entries at the same sample in array order.
+
 A `messages` or `events` entry whose `name` matches no declaration throws, and so
 does a fractional `atQuantum` (an integer quantum index, default 0). An entry
 scheduled outside the rendered quanta, or evicted because more arrived in one

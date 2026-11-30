@@ -81,10 +81,10 @@ function renderOffline<C>(
 - `sampleRate: number`
 - `duration: number` — seconds; rounded UP to a whole number of render quanta.
 - `renderQuantumSize?: number` — samples per `process()` call (default 128), as an `AudioContext` created with a `renderSizeHint` renders. The processor is compiled for it (`ctx.renderQuantumSize`); a positive integer, else `compile` throws `TypeError`.
-- `inputs?: Record<string, Float32Array[]>` — key = `audioInput({name})` port; value = per-channel arrays.
-- `params?: Record<string, number[]>` — key = `param.named(...)`. `[]` / omitted = declared default; length 1 = constant; length > 1 = per-sample automation.
+- `inputs?: Record<string, Float32Array[]>` — key = `audioInput({name})` port; value = per-channel arrays. A port given fewer arrays than its `channels` repeats channel 0 in the rest, as the browser up-mixes a mono source.
+- `params?: Record<string, number[]>` — key = `param.named(...)`. `[]` / omitted = declared default; length 1 = constant; length > 1 = per-sample automation. Values are clamped to the declared `[min, max]`, as an `AudioParam` clamps them; a `k-rate` param takes one value per quantum, the one at its first sample.
 - `messages?: { name: string; payload: unknown; atQuantum?: number }[]` — main→worklet (integer index of the `renderQuantumSize`-sample call, default 0; a fractional index throws).
-- `events?: { name: string; payload: unknown; atSample: number }[]` — inbound events / MIDI; `atSample` is ABSOLUTE.
+- `events?: { name: string; payload: unknown; atSample: number }[]` — inbound events / MIDI; `atSample` is ABSOLUTE. Delivered in `atSample` order; entries at the same sample keep their array order.
 - `profile?: string`, `restore?: Uint8Array` (initial-state injection + migration).
 
 A `messages` / `events` entry whose `name` matches no declared `event({ from: "main" })` /

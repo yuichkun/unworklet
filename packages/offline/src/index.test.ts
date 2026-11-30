@@ -611,6 +611,88 @@ test("`renderOffline` per-sample param array (= length 128 a-rate) is applied pe
   expect(result.outputs).toEqual({ main: [expectedCh, expectedCh] });
 });
 
+test("`renderOffline` copies channel 0 into the channels a narrower input leaves out", async () => {
+  // The browser runtime does the same for a mono source on a stereo port.
+  const ramp = Float32Array.from({ length: QUANTUM }, (_, i) => i / QUANTUM);
+  const stereo = await renderOffline(stereoGain, {
+    sampleRate: 48000,
+    duration: QUANTUM / 48000,
+    inputs: { main: [ramp] },
+  });
+  expect(stereo.outputs).toEqual({ main: [ramp, ramp] });
+
+  const threeChannels = defineProcessor(() => {
+    const input = audioInput({ channels: 3, name: "main" });
+    const out = audioOutput({ channels: 3, name: "main" });
+    return {
+      process: () =>
+        forSample((i) => {
+          for (let c = 0; c < 3; c++) out.ch(c).at(i).write(input.ch(c).at(i));
+        }),
+    };
+  });
+  const second = oneBlockInput(0.5);
+  const wide = await renderOffline(threeChannels, {
+    sampleRate: 48000,
+    duration: QUANTUM / 48000,
+    inputs: { main: [ramp, second] },
+  });
+  expect(wide.outputs).toEqual({ main: [ramp, second, ramp] });
+});
+
+/** Writes param `g` (range -1..1) to the output, sample by sample. */
+const paramEcho = (automationRate: "a-rate" | "k-rate") =>
+  defineProcessor(() => {
+    const g = param.f32({ default: 0.25, min: -1, max: 1, automationRate }).named("g");
+    const out = audioOutput({ channels: 1, name: "main" });
+    return { process: () => forSample((i) => out.ch(0).at(i).write(g.at(i))) };
+  });
+const aRateEcho = paramEcho("a-rate");
+const kRateEcho = paramEcho("k-rate");
+
+test("`renderOffline` clamps param automation to the declared [min, max], as an AudioParam does", async () => {
+  const curve = await renderOffline(aRateEcho, {
+    sampleRate: 48000,
+    duration: QUANTUM / 48000,
+    params: { g: [-5, -1, 0.5, 1, 5] },
+  });
+  const expected = new Float32Array(QUANTUM).fill(1);
+  expected.set([-1, -1, 0.5, 1, 1]);
+  expect(curve.outputs.main![0]).toEqual(expected);
+  // The snapshot captures the clamped value the processor last read.
+  expect(inspectSnapshot(curve.state).slots.g).toEqual({ kind: "param", value: 1 });
+
+  const constant = await renderOffline(aRateEcho, {
+    sampleRate: 48000,
+    duration: QUANTUM / 48000,
+    params: { g: [-3] },
+  });
+  expect(constant.outputs.main![0]).toEqual(new Float32Array(QUANTUM).fill(-1));
+});
+
+test("`renderOffline` holds a k-rate param at its value on each quantum's first sample", async () => {
+  const curve = Array.from({ length: 200 }, (_, k) => k / 256);
+  const result = await renderOffline(kRateEcho, {
+    sampleRate: 48000,
+    duration: (3 * QUANTUM) / 48000,
+    params: { g: curve },
+  });
+  const out = result.outputs.main![0]!;
+  expect(out.subarray(0, QUANTUM)).toEqual(new Float32Array(QUANTUM).fill(0));
+  expect(out.subarray(QUANTUM, 2 * QUANTUM)).toEqual(new Float32Array(QUANTUM).fill(0.5));
+  // Past the curve's end the last value holds, as for an a-rate param.
+  expect(out.subarray(2 * QUANTUM)).toEqual(new Float32Array(QUANTUM).fill(199 / 256));
+
+  const clamped = await renderOffline(kRateEcho, {
+    sampleRate: 48000,
+    duration: (2 * QUANTUM) / 48000,
+    params: { g: [0.25, 5] },
+  });
+  const expected = new Float32Array(2 * QUANTUM).fill(1);
+  expected.fill(0.25, 0, QUANTUM);
+  expect(clamped.outputs.main![0]).toEqual(expected);
+});
+
 // ─────────────────────────────────────────────────────────────────────────
 // state plain factory integration = Phase 7 sub-phase 7.1 completion gate
 // (= state.f32(0) + load/store + WASM emit via the declarative path

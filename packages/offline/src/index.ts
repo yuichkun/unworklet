@@ -105,6 +105,11 @@ const ELEMENT_BYTES: Record<string, number> = {
   u8: 1,
 };
 
+/** `value` held inside a param's declared `[min, max]`. */
+function clampToRange(value: number, range: { min: number; max: number }): number {
+  return Math.min(range.max, Math.max(range.min, value));
+}
+
 /** Default snapshot policy by declaration kind (`01-dsl.md` §3 / §8.2). */
 function isPersistent(
   policy: unknown,
@@ -360,7 +365,9 @@ export async function renderOffline<C>(
       undeliveredEvents++;
     }
   }
-  events.sort((a, b) => a.atQuantum - b.atQuantum);
+  // Stable: events at one sample keep their array order, and a quantum's events
+  // reach the processor in time order.
+  events.sort((a, b) => a.atSample - b.atSample);
   let messageCursor = 0;
   let eventCursor = 0;
 
@@ -442,36 +449,40 @@ export async function renderOffline<C>(
   for (let b = 0; b < blocks; b++) {
     const blockStart = b * quantum;
 
-    for (const decl of instance.declarations) {
-      if (decl.kind === "audioInput") {
-        const channels = config.inputs?.[decl.name] ?? [];
-        for (let c = 0; c < decl.channels; c++) {
-          const channelData = channels[c];
-          if (channelData) {
-            for (let s = 0; s < quantum; s++) {
-              const abs = blockStart + s;
-              inputScratch[s] = abs < channelData.length ? channelData[abs]! : 0;
-            }
-          } else {
-            inputScratch.fill(0);
-          }
-          instance.writeInput(decl.name, c, inputScratch);
-        }
-      } else if (decl.kind === "param") {
-        const data = config.params?.[decl.name];
-        if (!data || data.length === 0) {
-          paramScratch.fill(decl.default);
-        } else if (data.length === 1) {
-          paramScratch.fill(data[0]!);
-        } else {
+    // Inputs and params reach the processor as the browser runtime hands them
+    // over, so a render sounds like the live node.
+    for (const decl of meta.audioInputs) {
+      const channels = config.inputs?.[decl.name] ?? [];
+      for (let c = 0; c < decl.channels; c++) {
+        // A source with fewer channels than the port repeats channel 0, as the
+        // runtime up-mixes a mono source on a stereo port.
+        const channelData = channels[c] ?? channels[0];
+        if (channelData) {
           for (let s = 0; s < quantum; s++) {
             const abs = blockStart + s;
-            paramScratch[s] = abs < data.length ? data[abs]! : data[data.length - 1]!;
+            inputScratch[s] = abs < channelData.length ? channelData[abs]! : 0;
           }
+        } else {
+          inputScratch.fill(0);
         }
-        instance.writeParam(decl.name, paramScratch);
-        paramCurrent[decl.name] = paramScratch[quantum - 1]!;
+        instance.writeInput(decl.name, c, inputScratch);
       }
+    }
+    for (const decl of meta.params) {
+      const data = config.params?.[decl.name];
+      // An AudioParam clamps its value to [minValue, maxValue], and a k-rate one
+      // gives one value per quantum: the value at the quantum's first sample.
+      if (!data || data.length === 0) {
+        paramScratch.fill(decl.default);
+      } else if (data.length === 1 || decl.automationRate === "k-rate") {
+        paramScratch.fill(clampToRange(data[Math.min(blockStart, data.length - 1)]!, decl));
+      } else {
+        for (let s = 0; s < quantum; s++) {
+          paramScratch[s] = clampToRange(data[Math.min(blockStart + s, data.length - 1)]!, decl);
+        }
+      }
+      instance.writeParam(decl.name, paramScratch);
+      paramCurrent[decl.name] = paramScratch[quantum - 1]!;
     }
 
     // message injection (= push the scheduled messages for this quantum onto the
