@@ -674,6 +674,11 @@ reduction is bounded by 32 steps for `f32` and 186 for `f64`; ordinary nearby
 exponents need fewer steps. This does not bypass the separate state/buffer-store
 subnormal flush or audio-output non-finite scrub.
 
+`sin` and `cos` are within 4e-6 of the exact value for |x| up to 1e9, and `tan`
+is `sin(x) / cos(x)`. Beyond 1e9 the error grows in proportion to |x| (about
+1e-4 at 1e12), and past about 1e15 the result is meaningless. `tanh` is within
+3e-6 relative for any input, near 0 included.
+
 `pow` gives what JavaScript's `**` gives, special values included: a negative
 base with a fractional exponent is `NaN`, `x ** 0` is 1, `0 ** -1` is `Infinity`.
 An integral exponent up to ±127 is multiplied out, so `x ** 2` equals `x * x` and

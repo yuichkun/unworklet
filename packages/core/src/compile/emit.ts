@@ -2959,8 +2959,8 @@ function emitMidiEmitIf(
 
 // ─────────────────────────────────────────────────────────────────────────
 // Shared-function emit for the polynomial-approximation math primitives (= Q17,
-// sin / cos / tan / tanh / exp / log, and pow built on exp). Degree-5..7
-// minimax / Taylor, max error ~1e-4 = inaudible at 24-bit audio.
+// sin / cos / tan / tanh / exp / log, and pow built on exp): range reduction
+// plus a short Taylor series.
 // no-trap invariant: integer conversion uses trunc_s_sat (= saturating /
 // non-trapping); reinterpret / nearest / convert are non-trapping to begin with.
 // ─────────────────────────────────────────────────────────────────────────
@@ -3126,13 +3126,15 @@ function collectUsedMathKinds(graph: CapturedGraph): Set<string> {
 }
 
 /**
- * Dependency expansion: cos / tan call sin, and tan also calls cos (= derived
+ * Dependency expansion: tan calls sin and cos, and tanh / pow call exp (= derived
  * implementations). Include the required base functions in the used set too.
  */
 function expandMathDeps(used: Set<string>): Set<string> {
   const out = new Set(used);
-  if (out.has("cos") || out.has("tan")) out.add("sin");
-  if (out.has("tan")) out.add("cos");
+  if (out.has("tan")) {
+    out.add("sin");
+    out.add("cos");
+  }
   if (out.has("tanh") || out.has("pow")) out.add("exp");
   return out;
 }
@@ -3140,8 +3142,8 @@ function expandMathDeps(used: Set<string>): Set<string> {
 /** Add the shared math functions to the module according to the used kinds (= in dependency order). */
 function addMathFunctions(used: Set<string>, mod: BinaryenModule, binaryen: BinaryenAPI): void {
   const expanded = expandMathDeps(used);
-  if (expanded.has("sin")) buildSinFn(mod, binaryen);
-  if (expanded.has("cos")) buildCosFn(mod, binaryen);
+  if (expanded.has("sin")) buildSinCosFn(mod, binaryen, "sin");
+  if (expanded.has("cos")) buildSinCosFn(mod, binaryen, "cos");
   if (expanded.has("tan")) buildTanFn(mod, binaryen);
   if (expanded.has("exp")) buildExpFn(mod, binaryen);
   if (expanded.has("log")) buildLogFn(mod, binaryen);
@@ -3152,19 +3154,26 @@ function addMathFunctions(used: Set<string>, mod: BinaryenModule, binaryen: Bina
 const MATH_PI = Math.PI;
 
 /**
- * `$unworklet_sin`: range-reduce r = x - round(x/π)·π ∈ [-π/2, π/2], evaluate
- * sin(r) with a degree-9 odd Taylor series, and multiply by sign =
- * (-1)^round(x/π). The degree-9 Taylor error on [-π/2,π/2] is ~3e-5 (= ≤ 1e-4).
- * locals: 0=x(param) / 1=k_f / 2=r / 3=z(=r²) / 4=k_i.
+ * `$unworklet_sin` / `$unworklet_cos`: sin of the angle a = x, or a = x + π/2
+ * for cos. Range-reduce r = a - k·π with k = round(a/π), so r ∈ [-π/2, π/2]
+ * and sin(a) = (-1)^k·sin(r), then evaluate sin(r) with the degree-9 odd Taylor
+ * series in f32 (truncation error ≤ 3.6e-6, at |r| = π/2). The reduction runs in
+ * f64: the rounding of π and of k·π grows with k, which in f32 would put sin(1e5)
+ * 3e-3 off, while in f64 it stays within 3e-7 up to |x| = 1e9 (so the result is
+ * within 4e-6 there). Beyond, it grows in proportion to |x| (1e-4 at 1e12) until
+ * the result is meaningless past about 1e15.
+ * locals: 0=x(param) / 1=a / 2=k / 3=r / 4=z(=r²).
  */
-function buildSinFn(mod: BinaryenModule, binaryen: BinaryenAPI): void {
+function buildSinCosFn(mod: BinaryenModule, binaryen: BinaryenAPI, kind: "sin" | "cos"): void {
   const f = binaryen.f32;
-  const i = binaryen.i32;
+  const d = binaryen.f64;
   const X = 0;
-  const KF = 1;
-  const R = 2;
-  const Z = 3;
-  const KI = 4;
+  const A = 1;
+  const K = 2;
+  const R = 3;
+  const Z = 4;
+  const x = mod.f64.promote(mod.local.get(X, f));
+  const k = (): number => mod.local.get(K, d);
   const z = (): number => mod.local.get(Z, f);
   // sin(r) ≈ r·(1 + z·(-1/6 + z·(1/120 + z·(-1/5040 + z·(1/362880)))))
   let poly = mod.f32.add(mod.f32.const(-1 / 5040), mod.f32.mul(z(), mod.f32.const(1 / 362880)));
@@ -3172,42 +3181,33 @@ function buildSinFn(mod: BinaryenModule, binaryen: BinaryenAPI): void {
   poly = mod.f32.add(mod.f32.const(-1 / 6), mod.f32.mul(z(), poly));
   poly = mod.f32.add(mod.f32.const(1), mod.f32.mul(z(), poly));
   poly = mod.f32.mul(mod.local.get(R, f), poly);
-  // sign = 1 - 2·(k_i & 1) ∈ {1, -1}
-  const sign = mod.f32.convert_s.i32(
-    mod.i32.sub(
-      mod.i32.const(1),
-      mod.i32.shl(mod.i32.and(mod.local.get(KI, i), mod.i32.const(1)), mod.i32.const(1)),
+  // (-1)^k: k is even when floor(k/2)·2 == k, exact in f64 while |k| < 2^53
+  const sign = mod.select(
+    mod.f64.eq(
+      mod.f64.mul(mod.f64.floor(mod.f64.mul(k(), mod.f64.const(0.5))), mod.f64.const(2)),
+      k(),
     ),
+    mod.f32.const(1),
+    mod.f32.const(-1),
   );
   const body = mod.block(
     null,
     [
+      mod.local.set(A, kind === "sin" ? x : mod.f64.add(x, mod.f64.const(MATH_PI / 2))),
       mod.local.set(
-        KF,
-        mod.f32.nearest(mod.f32.mul(mod.local.get(X, f), mod.f32.const(1 / MATH_PI))),
+        K,
+        mod.f64.nearest(mod.f64.mul(mod.local.get(A, d), mod.f64.const(1 / MATH_PI))),
       ),
-      mod.local.set(KI, mod.i32.trunc_s_sat.f32(mod.local.get(KF, f))),
       mod.local.set(
         R,
-        mod.f32.sub(mod.local.get(X, f), mod.f32.mul(mod.local.get(KF, f), mod.f32.const(MATH_PI))),
+        mod.f32.demote(mod.f64.sub(mod.local.get(A, d), mod.f64.mul(k(), mod.f64.const(MATH_PI)))),
       ),
       mod.local.set(Z, mod.f32.mul(mod.local.get(R, f), mod.local.get(R, f))),
       mod.f32.mul(sign, poly),
     ],
     f,
   );
-  mod.addFunction(`${MATH_FN_PREFIX}sin`, binaryen.f32, binaryen.f32, [f, f, f, i], body);
-}
-
-/** `$unworklet_cos`: cos(x) = sin(x + π/2), delegating to the sin function. No locals. */
-function buildCosFn(mod: BinaryenModule, binaryen: BinaryenAPI): void {
-  const f = binaryen.f32;
-  const body = mod.call(
-    `${MATH_FN_PREFIX}sin`,
-    [mod.f32.add(mod.local.get(0, f), mod.f32.const(MATH_PI / 2))],
-    binaryen.f32,
-  );
-  mod.addFunction(`${MATH_FN_PREFIX}cos`, binaryen.f32, binaryen.f32, [], body);
+  mod.addFunction(`${MATH_FN_PREFIX}${kind}`, f, f, [d, d, f, f], body);
 }
 
 /** `$unworklet_tan`: tan(x) = sin(x)/cos(x). x is a param local = freely re-fetched. */
@@ -3385,23 +3385,40 @@ function buildLogFn(mod: BinaryenModule, binaryen: BinaryenAPI): void {
 }
 
 /**
- * `$unworklet_tanh`: tanh(x) = 1 - 2/(exp(2x)+1), delegating to the exp function.
- * Because the numerator is finite (= 2), large inputs do not produce Inf/Inf and
- * instead saturate to ±1. exp's relative error shrinks to ≤ 1.2e-6 for tanh.
- * No locals (= x is the param).
+ * `$unworklet_tanh`: the odd Taylor series x·(1 + z·(-1/3 + z·(2/15 +
+ * z·(-17/315)))) with z = x² for |x| < 0.25, and 1 - 2/(exp(2x)+1) above. The
+ * formula cancels near 0, where it loses the result's leading digits (4.6% off at
+ * x = 1e-6, and 0 for tanh(1e-8)). The series' truncation error grows as x⁸, to
+ * 3e-7 relative at 0.25, where the formula's error is about the same, so the
+ * whole range stays within 3e-6 relative (the most of it exp's error, near
+ * x = 0.5). The formula's numerator is finite (= 2), so large inputs saturate to
+ * ±1 instead of Inf/Inf. select evaluates both arms; the discarded one may be Inf
+ * or NaN.
+ * locals: 0=x(param) / 1=z(=x²).
  */
 function buildTanhFn(mod: BinaryenModule, binaryen: BinaryenAPI): void {
   const f = binaryen.f32;
-  const e2x = mod.call(
-    `${MATH_FN_PREFIX}exp`,
-    [mod.f32.mul(mod.f32.const(2), mod.local.get(0, f))],
-    binaryen.f32,
-  );
-  const body = mod.f32.sub(
+  const X = 0;
+  const Z = 1;
+  const x = (): number => mod.local.get(X, f);
+  const z = (): number => mod.local.get(Z, f);
+  let series = mod.f32.add(mod.f32.const(2 / 15), mod.f32.mul(z(), mod.f32.const(-17 / 315)));
+  series = mod.f32.add(mod.f32.const(-1 / 3), mod.f32.mul(z(), series));
+  series = mod.f32.mul(x(), mod.f32.add(mod.f32.const(1), mod.f32.mul(z(), series)));
+  const e2x = mod.call(`${MATH_FN_PREFIX}exp`, [mod.f32.mul(mod.f32.const(2), x())], f);
+  const formula = mod.f32.sub(
     mod.f32.const(1),
     mod.f32.div(mod.f32.const(2), mod.f32.add(e2x, mod.f32.const(1))),
   );
-  mod.addFunction(`${MATH_FN_PREFIX}tanh`, binaryen.f32, binaryen.f32, [], body);
+  const body = mod.block(
+    null,
+    [
+      mod.local.set(Z, mod.f32.mul(x(), x())),
+      mod.select(mod.f32.lt(mod.f32.abs(x()), mod.f32.const(0.25)), series, formula),
+    ],
+    f,
+  );
+  mod.addFunction(`${MATH_FN_PREFIX}tanh`, f, f, [f], body);
 }
 
 /** Bits of |exponent| `$unworklet_pow` multiplies through exactly (= |y| ≤ 127). */
