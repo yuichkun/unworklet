@@ -474,7 +474,7 @@ function validateBufferDecl(decl: BufferDecl): void {
 
 function makeBufferDecl<T extends BufferElementType>(
   type: T,
-  size: number,
+  options: { size: number },
   pendingExpose: ExposeOptions,
 ): Buffer<T> {
   const ctx = getCurrentCapture();
@@ -484,6 +484,23 @@ function makeBufferDecl<T extends BufferElementType>(
   // needed. Named buffers do not collide across multiple instances.
   const name =
     pendingExpose.name !== undefined ? ctx.namePrefix + pendingExpose.name : `__buffer_${synthIdx}`;
+  // Only TypeScript requires the object; a JavaScript caller can pass the size
+  // itself (`state.buffer.f32(100)`) or nothing at all.
+  if (typeof options !== "object" || options === null) {
+    throw new Error(
+      `unworklet: buffer "${name}" expects an options object such as { size: 1024 }, got ${String(options)}. (stable ID 'illegal-buffer-size')`,
+    );
+  }
+  const { size } = options;
+  // Layout reserves `size × element bytes` and a runtime index saturates into
+  // `[0, size - 1]`: below 1, an access lands in the next region, and a negative
+  // size also moves that region back over the previous one. NaN or Infinity
+  // breaks every later region's offset.
+  if (!Number.isFinite(size) || size < 1) {
+    throw new Error(
+      `unworklet: buffer "${name}" size expects a finite number of at least 1, got ${String(size)}. (stable ID 'illegal-buffer-size')`,
+    );
+  }
   checkBufferName(name);
   const decl: BufferDecl = {
     kind: "buffer",
@@ -693,12 +710,12 @@ function makeBufferHandle<T extends BufferElementType>(decl: BufferDecl): Buffer
 }
 
 const makeBufferChain = (pendingExpose: ExposeOptions): BufferChain => ({
-  f32: ({ size }) => makeBufferDecl("f32", size, pendingExpose),
-  f64: ({ size }) => makeBufferDecl("f64", size, pendingExpose),
-  i32: ({ size }) => makeBufferDecl("i32", size, pendingExpose),
-  i64: ({ size }) => makeBufferDecl("i64", size, pendingExpose),
-  bool: ({ size }) => makeBufferDecl("bool", size, pendingExpose),
-  u8: ({ size }) => makeBufferDecl("u8", size, pendingExpose),
+  f32: (options) => makeBufferDecl("f32", options, pendingExpose),
+  f64: (options) => makeBufferDecl("f64", options, pendingExpose),
+  i32: (options) => makeBufferDecl("i32", options, pendingExpose),
+  i64: (options) => makeBufferDecl("i64", options, pendingExpose),
+  bool: (options) => makeBufferDecl("bool", options, pendingExpose),
+  u8: (options) => makeBufferDecl("u8", options, pendingExpose),
   named: (name) => makeBufferChain(mergeExpose(pendingExpose, { name })),
   expose: (options) => makeBufferChain(mergeExpose(pendingExpose, options)),
 });

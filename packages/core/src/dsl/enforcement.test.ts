@@ -629,3 +629,56 @@ test.each<[string, () => void]>([
 ])("%s still captures", (_case, body) => {
   expect(() => runCapture(newCaptureContext(), body)).not.toThrow();
 });
+
+// ─────────────────────────────────────────────────────────────────────────
+// illegal-buffer-size: a buffer size that is not a finite number of at least
+// one, or a call without the options object. Below 1 the buffer overlaps its
+// neighbours, and NaN makes the render trap out of bounds.
+// ─────────────────────────────────────────────────────────────────────────
+
+const illegalBufferSize = (detail: string): RegExp =>
+  new RegExp(
+    `^${escape(`unworklet: buffer "delay" ${detail}. (stable ID 'illegal-buffer-size')`)}$`,
+  );
+
+test.each([0, -4, 0.5, Number.NaN, Number.POSITIVE_INFINITY, undefined])(
+  "a buffer of size %s is rejected at graph capture",
+  (size) => {
+    expect(() =>
+      defineProcessor(() => {
+        state.buffer.named("delay").f32({ size: unchecked(size) });
+        return { process: () => {} };
+      }),
+    ).toThrow(illegalBufferSize(`size expects a finite number of at least 1, got ${String(size)}`));
+  },
+);
+
+test.each([100, undefined, null])(
+  "a buffer declared with %s in place of its options object is rejected at graph capture",
+  (options) => {
+    expect(() =>
+      defineProcessor(() => {
+        state.buffer.named("delay").f32(unchecked(options));
+        return { process: () => {} };
+      }),
+    ).toThrow(
+      illegalBufferSize(`expects an options object such as { size: 1024 }, got ${String(options)}`),
+    );
+  },
+);
+
+test("a buffer of size 1 is the smallest accepted", () => {
+  expect(() =>
+    defineProcessor(() => {
+      const out = audioOutput({ channels: 1, name: "main" });
+      const delay = state.buffer.f32({ size: 1 });
+      return {
+        process: () =>
+          forSample((i) => {
+            delay.write(i, f32(0.5));
+            out.ch(0).at(i).write(delay.read(i));
+          }),
+      };
+    }),
+  ).not.toThrow();
+});

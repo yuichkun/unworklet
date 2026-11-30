@@ -351,6 +351,9 @@ state.buffer.f32({ size: number }): Buffer<"f32">
 //          .f64 | .i32 | .i64 | .bool | .u8   (u8 surfaces as i32)
 ```
 
+- `size` is a finite number of at least `1`. A smaller size, `NaN`, `Infinity`,
+  or a call without the options object (`state.buffer.f32(100)`) is rejected at
+  capture (`illegal-buffer-size`). — [cite: packages/core/src/dsl/declarations.ts :: `if (!Number.isFinite(size) || size < 1) {`]
 - Handle: `.read(i) → Node<T>`, `.write(i, v)`,
   `.readInterpolated(pos: Node<"f32"> | number) → Node<T>` (2-tap), order-free
   `.named(name)` / `.expose(options)`. — [cite: packages/core/src/dsl/declarations.ts :: `function makeBufferHandle<`]
