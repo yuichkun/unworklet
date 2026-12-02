@@ -78,6 +78,23 @@ test("lowerToProcessor reports a clear error for a cross-file import (runtime-co
   ).toThrow(/cannot import from other files/i);
 });
 
+test("lowerToProcessor names the output port an i32 value is written to", () => {
+  // Lowering does not type-check, so the mismatch reaches graph capture.
+  expect(() =>
+    lowerToProcessor(
+      `const out = audioOutput({ channels: 1, name: "main" });\n` +
+        `const count = state.i32(3);\n` +
+        `process(() => {\n` +
+        `  forSample((i) => {\n` +
+        `    out.ch(0)[i] = count + i32(1);\n` +
+        `  });\n` +
+        `});`,
+    ),
+  ).toThrow(
+    `unworklet: audioOutput "main".at(...).write() value expects f32, got i32 — convert it first, e.g. f32(x). (stable ID 'value-type-mismatch')`,
+  );
+});
+
 test("lowerToProcessor on a library module (subgraph-only) errors clearly", () => {
   // A no-process `.uwk.ts` is a library module that exports a subgraph for a
   // processor to import — it is not a processor and cannot be rendered directly.

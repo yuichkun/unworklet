@@ -19,7 +19,7 @@
  * (`config.renderQuantumSize`, default 128; `13-offline-render.md` §2.1).
  */
 
-import type { CompiledProcessor, MidiEvent, SnapshotSlot } from "@unworklet/core";
+import type { CompiledProcessor, MidiEvent, RestoreFailure, SnapshotSlot } from "@unworklet/core";
 import {
   compile,
   decodeSnapshot,
@@ -105,6 +105,11 @@ const ELEMENT_BYTES: Record<string, number> = {
   u8: 1,
 };
 
+/** `value` held inside a param's declared `[min, max]`. */
+function clampToRange(value: number, range: { min: number; max: number }): number {
+  return Math.min(range.max, Math.max(range.min, value));
+}
+
 /** Default snapshot policy by declaration kind (`01-dsl.md` §3 / §8.2). */
 function isPersistent(
   policy: unknown,
@@ -130,7 +135,7 @@ export type RenderOfflineResult = {
   sampleRate: number;
   /** Samples per `process()` call the render ran at (`config.renderQuantumSize` or 128). */
   renderQuantumSize: number;
-  /** Render-health counters. */
+  /** Render-health diagnostics. */
   diagnostics: {
     /**
      * Output samples the compiled processor's non-finite scrub replaced with 0
@@ -146,6 +151,28 @@ export type RenderOfflineResult = {
      * so the message is dropped whole; this is how that loss is observed.
      */
     droppedSysexMessages: number;
+    /**
+     * `config.events` entries that never reached their port: scheduled outside
+     * the rendered quanta, a sysex sent to a port that takes none, or evicted,
+     * oldest first, because more arrived than the port's `capacity` before the
+     * processor drained them (the browser runtime's ring evicts the same way).
+     */
+    undeliveredEvents: number;
+    /**
+     * `config.messages` entries that never reached their ring: scheduled
+     * outside the rendered quanta, or evicted, oldest first, because more
+     * arrived than the declaration's `capacity` before the processor drained
+     * them.
+     */
+    undeliveredMessages: number;
+    /**
+     * Why the migration chain could not bring `config.restore` to the
+     * processor's schema: the `error` of the `{ ok: false }` result
+     * `node.restore()` returns for the same blob. The render then starts from
+     * the processor's initial state, as a failed `node.restore()` leaves a
+     * node's state as it was. `null` when nothing failed.
+     */
+    restoreError: RestoreFailure["error"] | null;
   };
 };
 
@@ -266,6 +293,84 @@ export async function renderOffline<C>(
       : completeBlocks;
   const totalSamples = blocks * quantum;
 
+  // Resolve and order the schedule once: each quantum then takes the entries due
+  // at it from the front of a sorted list, so the schedule costs per entry rather
+  // than per quantum × entry.
+  const messageRingByName = new Map(messageRingMeta.map((ring) => [ring.name, ring]));
+  let undeliveredMessages = 0;
+  const messages: {
+    ring: (typeof messageRingMeta)[number];
+    payload: Record<string, unknown>;
+    atQuantum: number;
+  }[] = [];
+  for (const m of config.messages ?? []) {
+    const ring = messageRingByName.get(m.name);
+    if (ring === undefined) {
+      throw new Error(
+        `unworklet: renderOffline message "${m.name}" has no matching message<T> declaration`,
+      );
+    }
+    const atQuantum = m.atQuantum ?? 0;
+    if (!Number.isInteger(atQuantum)) {
+      throw new Error(
+        `unworklet: renderOffline message "${m.name}" has atQuantum ${atQuantum}; it must be ` +
+          `an integer render-quantum index`,
+      );
+    }
+    if (atQuantum >= 0 && atQuantum < blocks) {
+      messages.push({ ring, payload: m.payload as Record<string, unknown>, atQuantum });
+    } else {
+      undeliveredMessages++;
+    }
+  }
+  messages.sort((a, b) => a.atQuantum - b.atQuantum);
+
+  const midiInPortByName = new Map(midiInPorts.map((port) => [port.name, port]));
+  let undeliveredEvents = 0;
+  const events: {
+    port: (typeof midiInPorts)[number];
+    payload: MidiEvent;
+    atSample: number;
+    atQuantum: number;
+  }[] = [];
+  for (const ev of config.events ?? []) {
+    const port = midiInPortByName.get(ev.name);
+    if (port === undefined) {
+      throw new Error(
+        `unworklet: renderOffline event "${ev.name}" has no matching ` +
+          `event.midi({ from: "main" }) port`,
+      );
+    }
+    const payload = ev.payload as MidiEvent;
+    if (payload.type === "sysex") {
+      // A port with no sysex region (the processor declares no sysex handler)
+      // has nowhere to put the bytes.
+      if (port.sysex === undefined) {
+        undeliveredEvents++;
+        continue;
+      }
+      const limit = port.sysex.perChunk - 4;
+      if (payload.data.length > limit) {
+        throw new Error(
+          `unworklet: renderOffline MIDI port "${port.name}" received ${payload.data.length} ` +
+            `sysex bytes, exceeding its ${limit}-byte limit. Split the transfer into complete ` +
+            `<= ${limit}-byte messages. (stable ID 'sysex-payload-too-large')`,
+        );
+      }
+    }
+    const atQuantum = Math.floor(ev.atSample / quantum);
+    if (atQuantum >= 0 && atQuantum < blocks) {
+      events.push({ port, payload, atSample: ev.atSample, atQuantum });
+    } else {
+      undeliveredEvents++;
+    }
+  }
+  // Stable: events at one sample keep their array order, and a quantum's events
+  // reach the processor in time order.
+  events.sort((a, b) => a.atSample - b.atSample);
+  let messageCursor = 0;
+  let eventCursor = 0;
+
   const outputs: Record<string, Float32Array[]> = {};
   for (const decl of instance.declarations) {
     if (decl.kind === "audioOutput") {
@@ -285,6 +390,7 @@ export async function renderOffline<C>(
   // restore (= initial state injection, `13-offline-render.md` §2.x): migrate the
   // blob to the current schema, then write state / buffer values into linear
   // memory before the first quantum. Params follow `config.params`, not the blob.
+  let restoreError: RestoreFailure["error"] | null = null;
   if (config.restore !== undefined) {
     // Identity gate BEFORE migrations (issue #28): schemaHash is declaration-
     // shape only, so a preset from a logically different processor can match
@@ -299,7 +405,9 @@ export async function renderOffline<C>(
       );
     }
     const migrated = runMigrations(config.restore, processor.migrations ?? [], result.schemaHash);
-    if (migrated.ok) {
+    if (!migrated.ok) {
+      restoreError = migrated.error;
+    } else {
       const decoded = decodeSnapshot(migrated.blob);
       const mem = instance.memory.buffer;
       for (const slot of decoded.slots) {
@@ -341,61 +449,59 @@ export async function renderOffline<C>(
   for (let b = 0; b < blocks; b++) {
     const blockStart = b * quantum;
 
-    for (const decl of instance.declarations) {
-      if (decl.kind === "audioInput") {
-        const channels = config.inputs?.[decl.name] ?? [];
-        for (let c = 0; c < decl.channels; c++) {
-          const channelData = channels[c];
-          if (channelData) {
-            for (let s = 0; s < quantum; s++) {
-              const abs = blockStart + s;
-              inputScratch[s] = abs < channelData.length ? channelData[abs]! : 0;
-            }
-          } else {
-            inputScratch.fill(0);
-          }
-          instance.writeInput(decl.name, c, inputScratch);
-        }
-      } else if (decl.kind === "param") {
-        const data = config.params?.[decl.name];
-        if (!data || data.length === 0) {
-          paramScratch.fill(decl.default);
-        } else if (data.length === 1) {
-          paramScratch.fill(data[0]!);
-        } else {
+    // Inputs and params reach the processor as the browser runtime hands them
+    // over, so a render sounds like the live node.
+    for (const decl of meta.audioInputs) {
+      const channels = config.inputs?.[decl.name] ?? [];
+      for (let c = 0; c < decl.channels; c++) {
+        // A source with fewer channels than the port repeats channel 0, as the
+        // runtime up-mixes a mono source on a stereo port.
+        const channelData = channels[c] ?? channels[0];
+        if (channelData) {
           for (let s = 0; s < quantum; s++) {
             const abs = blockStart + s;
-            paramScratch[s] = abs < data.length ? data[abs]! : data[data.length - 1]!;
+            inputScratch[s] = abs < channelData.length ? channelData[abs]! : 0;
           }
+        } else {
+          inputScratch.fill(0);
         }
-        instance.writeParam(decl.name, paramScratch);
-        paramCurrent[decl.name] = paramScratch[quantum - 1]!;
+        instance.writeInput(decl.name, c, inputScratch);
       }
+    }
+    for (const decl of meta.params) {
+      const data = config.params?.[decl.name];
+      // An AudioParam clamps its value to [minValue, maxValue], and a k-rate one
+      // gives one value per quantum: the value at the quantum's first sample.
+      if (!data || data.length === 0) {
+        paramScratch.fill(decl.default);
+      } else if (data.length === 1 || decl.automationRate === "k-rate") {
+        paramScratch.fill(clampToRange(data[Math.min(blockStart, data.length - 1)]!, decl));
+      } else {
+        for (let s = 0; s < quantum; s++) {
+          paramScratch[s] = clampToRange(data[Math.min(blockStart + s, data.length - 1)]!, decl);
+        }
+      }
+      instance.writeParam(decl.name, paramScratch);
+      paramCurrent[decl.name] = paramScratch[quantum - 1]!;
     }
 
     // message injection (= push the scheduled messages for this quantum onto the
     // ring head). The worklet's onReceive drain (= top of process, Q38-b) consumes
     // tail→head. tail was committed to head by the previous quantum's drain, so the
     // ring starts empty at each quantum.
-    for (const m of config.messages ?? []) {
-      if ((m.atQuantum ?? 0) !== b) continue;
-      const ring = messageRingMeta.find((r) => r.name === m.name);
-      if (ring === undefined) {
-        throw new Error(
-          `unworklet: renderOffline message "${m.name}" has no matching message<T> declaration`,
-        );
-      }
+    while (messageCursor < messages.length && messages[messageCursor]!.atQuantum === b) {
+      const { ring, payload } = messages[messageCursor++]!;
       const memory = instance.memory.buffer;
       const headerView = new Int32Array(memory, ring.base, 3);
       const head = headerView[0]!;
       if (ringCount(head, headerView[1]!) >= ring.capacity) {
         headerView[1] = headerView[1]! + 1;
         headerView[2] = headerView[2]! + 1;
+        undeliveredMessages++;
       }
       const slotByteOffset =
         ring.base + MESSAGE_HEADER_BYTES + ringSlotIndex(head, ring.capacity) * ring.slotSize;
       const dataView = new DataView(memory);
-      const payload = m.payload as Record<string, unknown>;
       for (const field of ring.fields) {
         const byteOffset = slotByteOffset + field.offsetInSlot;
         if (field.payloadElementType !== undefined) {
@@ -428,32 +534,17 @@ export async function renderOffline<C>(
     // is floor(atSample / quantum); the wire's atSample is call-local
     // (= atSample % quantum). The worklet drain (= top of process, Q38-b) consumes
     // tail→head.
-    for (const ev of config.events ?? []) {
-      const port = midiInPorts.find((p) => p.name === ev.name);
-      if (port === undefined) continue;
-      if (Math.floor(ev.atSample / quantum) !== b) continue;
+    while (eventCursor < events.length && events[eventCursor]!.atQuantum === b) {
+      const { port, payload, atSample } = events[eventCursor++]!;
       const memory = instance.memory.buffer;
       const headerView = new Int32Array(memory, port.base, 3);
       const head = headerView[0]!;
       const slotByteOffset =
         port.base + MESSAGE_HEADER_BYTES + ringSlotIndex(head, port.capacity) * MIDI_SLOT_BYTES;
       const dv = new DataView(memory);
-      const payload = ev.payload as MidiEvent;
       if (payload.type === "sysex") {
-        // A sysex event sent to a port with no sysex region (the processor declares
-        // no sysex handler) has nowhere to land — drop it rather than dereferencing
-        // the absent region and crashing.
-        if (port.sysex === undefined) continue;
-        const region = port.sysex;
+        const region = port.sysex!;
         const len = payload.data.length;
-        const limit = region.perChunk - 4;
-        if (len > limit) {
-          throw new Error(
-            `unworklet: renderOffline MIDI port "${port.name}" received ${len} sysex bytes, ` +
-              `exceeding its ${limit}-byte limit. Split the transfer into complete ` +
-              `<= ${limit}-byte messages. (stable ID 'sysex-payload-too-large')`,
-          );
-        }
         const chunkIdx = ringSlotIndex(head, region.chunks);
         const chunkBase = region.base + chunkIdx * region.perChunk;
         dv.setUint32(chunkBase, len, true);
@@ -461,18 +552,19 @@ export async function renderOffline<C>(
         dv.setUint8(slotByteOffset, 0xf0);
         dv.setUint16(slotByteOffset + 1, chunkIdx, true);
         dv.setUint8(slotByteOffset + 3, 0);
-        dv.setUint32(slotByteOffset + 4, ev.atSample % quantum, true);
+        dv.setUint32(slotByteOffset + 4, atSample % quantum, true);
       } else {
         const { status, data1, data2 } = midiEventToWire(payload);
         dv.setUint8(slotByteOffset, status);
         dv.setUint8(slotByteOffset + 1, data1);
         dv.setUint8(slotByteOffset + 2, data2);
         dv.setUint8(slotByteOffset + 3, 0);
-        dv.setUint32(slotByteOffset + 4, ev.atSample % quantum, true);
+        dv.setUint32(slotByteOffset + 4, atSample % quantum, true);
       }
       if (ringCount(head, headerView[1]!) >= port.capacity) {
         headerView[1] = headerView[1]! + 1;
         headerView[2] = headerView[2]! + 1;
+        undeliveredEvents++;
       }
       headerView[0] = head + 1;
     }
@@ -657,6 +749,9 @@ export async function renderOffline<C>(
     diagnostics: {
       scrubbedSamples: instance.scrubbedSamples(),
       droppedSysexMessages: instance.droppedSysexMessages(),
+      undeliveredEvents,
+      undeliveredMessages,
+      restoreError,
     },
   };
 }

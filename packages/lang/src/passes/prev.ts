@@ -9,14 +9,17 @@
  *   3. wrap the return: `(p) => e` → `(p) => { const __r = e; __prev_N.write(__r); return __r; }`.
  *
  * The slot type T follows the method's RETURN (the slot stores the previous return
- * value): a return-type annotation, else the return expression's checker type when
- * resolvable, else the first `Node<T>` parameter (RFC O4 — correct when param type
- * == return type), else `f32`. See {@link slotScalar}. `$prev` is left untouched by
- * the operator pass (its ambient type is `Node`), and replaced here after operators
- * lower.
+ * value): a return-type annotation, else the scalar of the return expression read
+ * through operator sugar, else the first `Node<T>` parameter (RFC O4 — correct when
+ * param type == return type), else `f32`. See {@link slotScalar}. `$prev` is left
+ * untouched by the operator pass (its ambient type is `Node`), and replaced here
+ * after operators lower.
  */
 
 import ts from "typescript";
+
+import { isSugarBinaryOperator, isSugarPrefixOperator } from "../classify.ts";
+import { BINARY_FN, NEGATED_EQ } from "./operators.ts";
 
 const f = ts.factory;
 const method = (obj: ts.Expression, name: string, args: ts.Expression[]): ts.Expression =>
@@ -70,14 +73,43 @@ function returnExpression(m: ts.ArrowFunction): ts.Expression | undefined {
   return found;
 }
 
+// The operator pass lowers these to calls that return `Node<"bool">`.
+const BOOL_RESULT_FNS = new Set(["lt", "gt", "lte", "gte", "eq", "and", "or"]);
+
+/**
+ * The scalar `e` evaluates to once the operator pass has lowered it. Operator
+ * sugar is a TS error typed `number`, so an operator is read the way it lowers:
+ * a comparison, `&&`, `||` or `!` gives bool, arithmetic, `-x` and `+x` give the
+ * scalar of their first typed operand, and `?:` the scalar of its typed branches.
+ */
+function exprScalar(checker: ts.TypeChecker, e: ts.Expression): string | undefined {
+  if (ts.isParenthesizedExpression(e)) return exprScalar(checker, e.expression);
+  if (ts.isPrefixUnaryExpression(e) && isSugarPrefixOperator(e.operator)) {
+    return e.operator === ts.SyntaxKind.ExclamationToken ? "bool" : exprScalar(checker, e.operand);
+  }
+  if (ts.isBinaryExpression(e) && isSugarBinaryOperator(e.operatorToken.kind)) {
+    const kind = e.operatorToken.kind;
+    if (NEGATED_EQ.has(kind) || BOOL_RESULT_FNS.has(BINARY_FN[kind]!)) return "bool";
+    return exprScalar(checker, e.left) ?? exprScalar(checker, e.right);
+  }
+  if (ts.isConditionalExpression(e)) {
+    const whenTrue = exprScalar(checker, e.whenTrue);
+    const whenFalse = exprScalar(checker, e.whenFalse);
+    // A build-time `?:` returns either branch, so branches that disagree give no type.
+    if (whenTrue !== undefined && whenFalse !== undefined && whenTrue !== whenFalse) {
+      return undefined;
+    }
+    return whenTrue ?? whenFalse;
+  }
+  return nodeScalar(checker, checker.getTypeAtLocation(e));
+}
+
 /**
  * Scalar type of the `$prev` slot. The slot stores the method's previous RETURN
  * value, so the return type — not a parameter — is authoritative. We read it from,
  * in order:
  *   1. an explicit return-type annotation `(p): Node<'X'> => ...` (always reliable),
- *   2. the return expression's checker type, when resolvable (a method-form /
- *      constructor-anchored body types cleanly even under `@ts-nocheck`; pure infix
- *      operator sugar is a TS error and falls through),
+ *   2. the return expression's scalar ({@link exprScalar}), when it has one,
  *   3. the first `Node<T>` parameter (RFC O4 — correct when param type == return type),
  *   4. `f32`.
  */
@@ -88,7 +120,7 @@ function slotScalar(checker: ts.TypeChecker, m: ts.ArrowFunction): string {
   }
   const ret = returnExpression(m);
   if (ret !== undefined) {
-    const scalar = nodeScalar(checker, checker.getTypeAtLocation(ret));
+    const scalar = exprScalar(checker, ret);
     if (scalar !== undefined) return scalar;
   }
   for (const p of m.parameters) {

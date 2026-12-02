@@ -33,7 +33,7 @@ import ts from "typescript";
 
 import { authoredBindingNames } from "../bindings.ts";
 import { argIsInjectable, calledMethod, optionsHaveName, rootCallee } from "../passes/autoName.ts";
-import { classify, isDspExpr, isSugarBinaryOperator } from "../classify.ts";
+import { classify, isDspExpr, isSugarBinaryOperator, isSugarPrefixOperator } from "../classify.ts";
 import { readsAsBareState } from "../passes/bareState.ts";
 import { detectEmits } from "../passes/ifSugar.ts";
 import { BINARY_FN, NEGATED_EQ } from "../passes/operators.ts";
@@ -366,21 +366,23 @@ export function generateVirtualCode(
       }
     }
 
-    // Prefix `-x` / `!x` → `neg(x)` / `not(x)` (DSP operand only).
+    // Prefix `-x` / `!x` / `+x` → `neg(x)` / `not(x)` / `x` (DSP operand only).
     if (
       ts.isPrefixUnaryExpression(node) &&
-      (node.operator === ts.SyntaxKind.MinusToken ||
-        node.operator === ts.SyntaxKind.ExclamationToken) &&
+      isSugarPrefixOperator(node.operator) &&
       isDspExpr(checker, node.operand)
     ) {
+      const fn =
+        node.operator === ts.SyntaxKind.PlusToken
+          ? undefined
+          : node.operator === ts.SyntaxKind.MinusToken
+            ? "neg"
+            : "not";
       flushTo(node.getStart(sourceFile));
-      b.synth(
-        `${helper(node.operator === ts.SyntaxKind.MinusToken ? "neg" : "not")}(`,
-        node.getStart(sourceFile),
-      );
+      if (fn !== undefined) b.synth(`${helper(fn)}(`, node.getStart(sourceFile));
       cursor = node.operand.getStart(sourceFile);
       operandValue(node.operand);
-      b.synth(")", node.getEnd());
+      if (fn !== undefined) b.synth(")", node.getEnd());
       cursor = node.getEnd();
       return true;
     }

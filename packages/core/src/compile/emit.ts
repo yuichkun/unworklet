@@ -41,6 +41,9 @@ type ProcessLocals = {
   free: Map<number, number[]>;
   scopes: number[][];
   inputSlot?: number;
+  // Set while one top-level value is emitted: the locals that hold the values
+  // it reads more than once (see `emitValue`).
+  shared?: Map<AstNode, number>;
 };
 
 // Parent scopes reserve scratch across their operands and handler bodies.
@@ -1155,11 +1158,234 @@ function emitBufferCopyFrom(
   return mod.memory.copy(destAddr, srcAddr, copyBytes);
 }
 
+function emitVec(
+  node: AstNode,
+  layout: Layout,
+  mod: BinaryenModule,
+  binaryen: BinaryenAPI,
+): number {
+  return emitValue(node, true, layout, mod, binaryen);
+}
+
+export function emitExpression(
+  node: AstNode,
+  layout: Layout,
+  mod: BinaryenModule,
+  binaryen: BinaryenAPI,
+): number {
+  return emitValue(node, false, layout, mod, binaryen);
+}
+
+/**
+ * A DSL `Node` used in several places is one AST object, and emitting it once
+ * per use doubles the code with every level of nested reuse. So a top-level
+ * value first stores each operand it reads more than once into a local, then
+ * emits itself reading those locals. Every value is pure apart from a noise
+ * draw, and every operand is evaluated whenever its expression is (`select`
+ * included), so computing the stored operands first changes no result.
+ */
+function emitValue(
+  node: AstNode,
+  vec: boolean,
+  layout: Layout,
+  mod: BinaryenModule,
+  binaryen: BinaryenAPI,
+): number {
+  const lower = (value: AstNode, asVec: boolean): number =>
+    asVec
+      ? emitVecInScope(value, layout, mod, binaryen)
+      : withLocalScope(mod, () => emitExpressionInScope(value, layout, mod, binaryen));
+  const locals = localsFor(mod);
+  if (locals.shared !== undefined) {
+    const local = locals.shared.get(node);
+    // A JavaScript caller can read one value as both a vector and a scalar;
+    // lowering the mismatched read reaches the check that rejects it.
+    if (local === undefined || (locals.types[local] === binaryen.v128) !== vec) {
+      return lower(node, vec);
+    }
+    return mod.local.get(local, locals.types[local]!);
+  }
+  const shared = new Map<AstNode, number>();
+  locals.shared = shared;
+  try {
+    const repeated = repeatedOperands(node);
+    if (repeated.length === 0) return lower(node, vec);
+    return withLocalScope(mod, () => {
+      const stores = repeated.map(({ operand, asVec }) => {
+        const value = withLocalScope(mod, () => lower(operand, asVec));
+        const local = allocateLocal(mod, binaryen.getExpressionType(value));
+        shared.set(operand, local);
+        return mod.local.set(local, value);
+      });
+      const value = lower(node, vec);
+      return mod.block(null, [...stores, value], binaryen.getExpressionType(value));
+    });
+  } finally {
+    locals.shared = undefined;
+  }
+}
+
+/**
+ * The operands `root` evaluates more than once, children before parents, each
+ * with whether it is read as a vector. A literal, a loop counter or a captured
+ * read is already a single constant or `local.get`. A value containing a noise
+ * draw stays out: each of its evaluations advances the generator.
+ */
+function repeatedOperands(root: AstNode): Array<{ operand: AstNode; asVec: boolean }> {
+  const reads = new Map<AstNode, { count: number; asVec: boolean }>();
+  const advancing = new Set<AstNode>();
+  const order: AstNode[] = [];
+  const visit = (node: AstNode): void => {
+    for (const [operand, evaluations, asVec] of operandsOf(node)) {
+      const seen = reads.get(operand);
+      if (seen === undefined) {
+        reads.set(operand, { count: evaluations, asVec });
+        visit(operand);
+      } else {
+        seen.count += evaluations;
+      }
+      if (advancing.has(operand)) advancing.add(node);
+    }
+    if (node.kind === "noiseSourceNext") advancing.add(node);
+    order.push(node);
+  };
+  visit(root);
+  return order.flatMap((operand) => {
+    const read = reads.get(operand);
+    return read !== undefined &&
+      read.count > 1 &&
+      !advancing.has(operand) &&
+      operand.kind !== "literal" &&
+      operand.kind !== "loopCounter" &&
+      operand.kind !== "tempRef"
+      ? [{ operand, asVec: read.asVec }]
+      : [];
+  });
+}
+
+const isInteger = (type: ScalarType): boolean => type === "i32" || type === "i64";
+
+/**
+ * Each operand a value's lowering evaluates: how many times, and whether as a
+ * vector. Integer max / min / abs / clamp have no WASM instruction; their
+ * compare + select evaluates an operand more than once (see `emitMaxMin`,
+ * `emitAbs`).
+ */
+function operandsOf(
+  node: AstNode,
+): ReadonlyArray<readonly [operand: AstNode, evaluations: number, asVec: boolean]> {
+  switch (node.kind) {
+    case "mul":
+    case "add":
+    case "sub":
+    case "div":
+    case "mod":
+    case "pow":
+    case "eq":
+    case "lt":
+    case "gt":
+    case "lte":
+    case "gte":
+    case "and":
+    case "or":
+      return [
+        [node.lhs, 1, false],
+        [node.rhs, 1, false],
+      ];
+    case "max":
+    case "min": {
+      const evaluations = isInteger(node.type) ? 2 : 1;
+      return [
+        [node.lhs, evaluations, false],
+        [node.rhs, evaluations, false],
+      ];
+    }
+    case "abs":
+      return [[node.value, isInteger(node.type) ? 3 : 1, false]];
+    case "clamp": {
+      const integer = isInteger(node.type);
+      return [
+        [node.x, integer ? 4 : 1, false],
+        [node.lo, integer ? 4 : 1, false],
+        [node.hi, integer ? 2 : 1, false],
+      ];
+    }
+    case "neg":
+    case "not":
+    case "sqrt":
+    case "floor":
+    case "ceil":
+    case "frac":
+    case "sin":
+    case "cos":
+    case "tan":
+    case "exp":
+    case "log":
+    case "tanh":
+    case "convert":
+    case "vecSplat":
+      return [[node.value, 1, false]];
+    case "select":
+      return [
+        [node.cond, 1, false],
+        [node.ifTrue, 1, false],
+        [node.ifFalse, 1, false],
+      ];
+    case "vecConst":
+      return node.lanes.map((lane) => [lane, 1, false] as const);
+    case "vecAdd":
+    case "vecSub":
+    case "vecMul":
+    case "vecDiv":
+      return [
+        [node.lhs, 1, true],
+        [node.rhs, 1, true],
+      ];
+    case "vecLane":
+    case "vecSumLanes":
+      return [[node.value, 1, true]];
+    case "audioInRead":
+    case "paramAt":
+    case "bufferLoadVec":
+      return [[node.offset, 1, false]];
+    case "bufferRead":
+    case "payloadFieldRead":
+      return [[node.index, 1, false]];
+    case "bufferReadInterpolated":
+      return [[node.pos, 1, false]];
+    case "literal":
+    case "loopCounter":
+    case "noiseSourceNext":
+    case "stateLoad":
+    case "tempRef":
+    case "messageFieldRead":
+    case "midiFieldRead":
+    case "midiSysexLength":
+    case "payloadFieldLength":
+    // Statements are never operands; the emitter rejects one used as a value.
+    case "audioOutWrite":
+    case "forSample":
+    case "forIndex":
+    case "stateStore":
+    case "eventEmitIf":
+    case "messageOnReceive":
+    case "bufferWrite":
+    case "bufferCopyFrom":
+    case "bufferStoreVec":
+    case "everyNSamples":
+    case "tempAssign":
+    case "midiOnEvent":
+    case "midiEmitIf":
+    case "midiSysexCopy":
+      return [];
+  }
+}
+
 // SIMD f32x4 vec-producing node → v128 expr (= §7). vec4 = splat lane0 +
 // replace_lane 1/2/3, splat = broadcast, binary = f32x4.add/sub/mul/div. Scalar
 // lane arguments go through emitExpression (= f32 path); vec operands recurse
 // through emitVec.
-function emitVec(
+function emitVecInScope(
   node: AstNode,
   layout: Layout,
   mod: BinaryenModule,
@@ -1219,15 +1445,6 @@ function emitVec(
     default:
       throw new Error(`unworklet: expected f32x4 node in vec position, got '${node.kind}'`);
   }
-}
-
-export function emitExpression(
-  node: AstNode,
-  layout: Layout,
-  mod: BinaryenModule,
-  binaryen: BinaryenAPI,
-): number {
-  return withLocalScope(mod, () => emitExpressionInScope(node, layout, mod, binaryen));
 }
 
 function emitExpressionInScope(
@@ -2761,7 +2978,12 @@ const TRANSCENDENTAL_KINDS: ReadonlySet<string> = new Set([
 /** Walk the graph's AST and collect the transcendental kinds actually used. */
 function collectUsedMathKinds(graph: CapturedGraph): Set<string> {
   const used = new Set<string>();
+  // Reused DSL Nodes make the graph a DAG; walking it as a tree would visit a
+  // node once per path to it.
+  const visited = new Set<AstNode>();
   const visit = (node: AstNode): void => {
+    if (visited.has(node)) return;
+    visited.add(node);
     if (TRANSCENDENTAL_KINDS.has(node.kind)) used.add(node.kind);
     switch (node.kind) {
       case "mul":

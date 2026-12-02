@@ -44,6 +44,23 @@ export type AudioMatchOptions = {
   tolerance?: number;
 };
 
+/*
+ * Argument checks for tolerances, thresholds and expected values. The matchers
+ * compare with `>` / `>=`, which is false for NaN, so a NaN argument would let any
+ * audio pass.
+ */
+const requireFinite = (matcher: string, name: string, value: number): void => {
+  if (!Number.isFinite(value)) {
+    throw new Error(`${matcher}: ${name} must be a finite number; got ${value}`);
+  }
+};
+
+const requireTolerance = (matcher: string, name: string, value: number): void => {
+  if (!(Number.isFinite(value) && value >= 0)) {
+    throw new Error(`${matcher}: ${name} must be a finite number >= 0; got ${value}`);
+  }
+};
+
 /** Single event entry expected by `expectEventsEqual`. */
 export type ExpectedEvent = {
   name: string;
@@ -149,12 +166,13 @@ export function expectAudioMatches(
   expected: RenderResultLike | Float32Array[],
   opts?: AudioMatchOptions,
 ): void {
+  const tolerance = opts?.tolerance ?? 0;
+  requireTolerance("expectAudioMatches", "opts.tolerance", tolerance);
   // Reject NaN / ±Infinity input up front on both the actual and expected
   // sides, since `Math.abs(NaN) > tolerance` is `false` and would otherwise
   // pass falsely. Skipping the expected side is dangerous: a corrupted golden
   // or NaN fixture frozen into state would make later regressions look green.
   assertResultFinite("expectAudioMatches: actual", actual);
-  const tolerance = opts?.tolerance ?? 0;
   if (Array.isArray(expected)) {
     const ports = Object.keys(actual.outputs);
     if (ports.length !== 1) {
@@ -204,6 +222,7 @@ const linearToDb = (linear: number): number => 20 * Math.log10(linear);
  * Chain form: `expect(result).toHavePeakUnder(dbfs)` (`@unworklet/test/extend`).
  */
 export function expectPeakUnder(result: RenderResultLike, dbfs: number): void {
+  requireFinite("expectPeakUnder", "dbfs", dbfs);
   // Since `Math.abs(NaN) > peak` is `false`, peak would stay 0 and db would be
   // -Infinity, falling below the threshold and passing falsely; reject NaN first
   // to close that path.
@@ -232,6 +251,7 @@ export function expectPeakUnder(result: RenderResultLike, dbfs: number): void {
  * Chain form: `expect(result).toHaveRmsUnder(dbfs)` (`@unworklet/test/extend`).
  */
 export function expectRmsUnder(result: RenderResultLike, dbfs: number): void {
+  requireFinite("expectRmsUnder", "dbfs", dbfs);
   // A NaN mixed into sumSq makes rms NaN, and `NaN >= dbfs` is `false`, which
   // would pass falsely.
   expectNoNaN(result);
@@ -326,6 +346,7 @@ export function expectAudioMatchesGolden(
   wavPath: string,
   opts?: AudioMatchOptions,
 ): void {
+  requireTolerance("expectAudioMatchesGolden", "opts.tolerance", opts?.tolerance ?? 0);
   const bytes = readFileSync(wavPath);
   const wav = new wavefile.WaveFile(bytes);
   const floatingPoint = wav.bitDepth === "32f" || wav.bitDepth === "64";
@@ -474,6 +495,8 @@ export async function expectAudioMatchesSnapshotWithState(
   opts: SnapshotOptions,
   state: SnapshotResolutionState,
 ): Promise<void> {
+  const tolerance = opts.tolerance ?? 0;
+  requireTolerance("expectAudioMatchesSnapshot", "opts.tolerance", tolerance);
   // Normalize actual: a Float32Array / Float32Array[] is wrapped into RenderOfflineResult form.
   let result: RenderResultLike;
   if (actual instanceof Float32Array) {
@@ -545,7 +568,7 @@ export async function expectAudioMatchesSnapshotWithState(
   }
 
   const existing = readFileSync(snapshotPath);
-  if ((opts.tolerance ?? 0) > 0) {
+  if (tolerance > 0) {
     const decoded = decodeWav(existing);
     if (decoded.sampleRate !== result.sampleRate) {
       throw new Error(
@@ -553,7 +576,7 @@ export async function expectAudioMatchesSnapshotWithState(
       );
     }
     expectNoNaN({ ...result, outputs: { [portName]: decoded.channels } });
-    compareChannels(portName, channels, decoded.channels, opts.tolerance!);
+    compareChannels(portName, channels, decoded.channels, tolerance);
     return;
   }
 
@@ -649,6 +672,8 @@ export type MasterOptions = {
 export function expectMaster(result: RenderResultLike, opts: MasterOptions = {}): void {
   const peakDbfs = opts.peakDbfs ?? -0.1;
   const rmsDbfs = opts.rmsDbfs ?? -14;
+  requireFinite("expectMaster", "opts.peakDbfs", peakDbfs);
+  requireFinite("expectMaster", "opts.rmsDbfs", rmsDbfs);
   expectNoNaN(result);
   expectPeakUnder(result, peakDbfs);
   expectRmsUnder(result, rmsDbfs);
@@ -661,10 +686,11 @@ export function expectMaster(result: RenderResultLike, opts: MasterOptions = {})
  * Chain form: `expect(result).toBeSilent(opts?)` (`@unworklet/test/extend`).
  */
 export function expectSilence(result: RenderResultLike, opts: { tolerance?: number } = {}): void {
+  const tolerance = opts.tolerance ?? 0;
+  requireTolerance("expectSilence", "opts.tolerance", tolerance);
   // Since `Math.abs(NaN) > tolerance` is `false`, a NaN sample would pass falsely
   // as silence; reject NaN first to close that path.
   expectNoNaN(result);
-  const tolerance = opts.tolerance ?? 0;
   for (const port of Object.keys(result.outputs)) {
     const channels = result.outputs[port]!;
     for (let c = 0; c < channels.length; c++) {
@@ -700,10 +726,12 @@ export function expectPeakAtSample(
   expectedAtSample: number,
   opts: PeakAtSampleOptions = {},
 ): void {
+  const tolerance = opts.tolerance ?? 0;
+  requireFinite("expectPeakAtSample", "expectedAtSample", expectedAtSample);
+  requireTolerance("expectPeakAtSample", "opts.tolerance", tolerance);
   // If NaN is present, every max-abs comparison is false and maxIdx stays at its
   // initial value (-1 / 0), which would pass falsely; reject NaN first.
   expectNoNaN(result);
-  const tolerance = opts.tolerance ?? 0;
   const ports = Object.keys(result.outputs);
   let portName: string;
   if (opts.port !== undefined) {
@@ -748,61 +776,6 @@ export function expectPeakAtSample(
   }
 }
 
-/** Next power of 2 (for the FFT input size). */
-const nextPow2 = (n: number): number => {
-  let p = 1;
-  while (p < n) p <<= 1;
-  return p;
-};
-
-/**
- * In-place radix-2 Cooley-Tukey FFT (the internal FFT used by `expectGainAtFreq`).
- * Input: `real` / `imag` (equal length, with a length that is a power of two);
- * output is written in place.
- */
-const fftInPlace = (real: Float32Array, imag: Float32Array): void => {
-  const n = real.length;
-  // bit-reverse permutation
-  let j = 0;
-  for (let i = 1; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) {
-      const tr = real[i]!;
-      real[i] = real[j]!;
-      real[j] = tr;
-      const ti = imag[i]!;
-      imag[i] = imag[j]!;
-      imag[j] = ti;
-    }
-  }
-  for (let len = 2; len <= n; len <<= 1) {
-    const half = len >> 1;
-    const ang = (-2 * Math.PI) / len;
-    const wRe = Math.cos(ang);
-    const wIm = Math.sin(ang);
-    for (let i = 0; i < n; i += len) {
-      let curRe = 1;
-      let curIm = 0;
-      for (let k = 0; k < half; k++) {
-        const evenRe = real[i + k]!;
-        const evenIm = imag[i + k]!;
-        const oddRe = real[i + k + half]! * curRe - imag[i + k + half]! * curIm;
-        const oddIm = real[i + k + half]! * curIm + imag[i + k + half]! * curRe;
-        real[i + k] = evenRe + oddRe;
-        imag[i + k] = evenIm + oddIm;
-        real[i + k + half] = evenRe - oddRe;
-        imag[i + k + half] = evenIm - oddIm;
-        const tmpRe = curRe * wRe - curIm * wIm;
-        const tmpIm = curRe * wIm + curIm * wRe;
-        curRe = tmpRe;
-        curIm = tmpIm;
-      }
-    }
-  }
-};
-
 export type GainAtFreqOptions = {
   /**
    * The channel index to analyze for multichannel input (ignored for a
@@ -815,15 +788,57 @@ export type GainAtFreqOptions = {
 };
 
 /**
- * Frequency domain: via the internal FFT, the dB gain around `freqHz` is within
- * `expectedDb` ± `tolerance`. The core of EQ tests (`docs/06-testing.md` §2.2).
- * Single-port inference (multi-port throws); the channel is ch 0 for a single
- * channel, and `opts.channel` is required for multiple channels (unspecified
- * throws, to prevent a silent blind spot). FFT size: the input is zero-padded to
- * the next power of two; freqHz → bin = round(freqHz × N / sampleRate);
- * magnitude = 2 × sqrt(re² + im²) / L (normalized by the original signal length
- * `ch.length`, since the zero-padded part contributes 0 to the DFT sum so the
- * amplitude is proportional to L only); dB = 20 × log10(magnitude).
+ * Amplitude of the sinusoid at `omega` radians per sample in `ch`: a
+ * least-squares fit of `a·cos + b·sin + c`, weighted by a Hann window. Fitting
+ * at exactly `omega` reads a tone the same wherever it falls between FFT bins,
+ * the constant `c` keeps a DC offset out of the reading, and the window keeps
+ * other components and the record's ends (where a filter's onset transient
+ * sits) from leaking in. Time counts from the record's center, where the
+ * symmetric window makes the sine term orthogonal to the other two, so `b` is
+ * solved on its own.
+ */
+const toneAmplitude = (ch: Float32Array, omega: number): number => {
+  const center = (ch.length - 1) / 2;
+  let w = 0;
+  let wc = 0;
+  let wcc = 0;
+  let wss = 0;
+  let wx = 0;
+  let wxc = 0;
+  let wxs = 0;
+  for (let n = 0; n < ch.length; n++) {
+    const t = n - center;
+    const h = Math.cos((Math.PI * t) / ch.length) ** 2;
+    const c = Math.cos(omega * t);
+    const s = Math.sin(omega * t);
+    const x = ch[n]!;
+    w += h;
+    wc += h * c;
+    wcc += h * c * c;
+    wss += h * s * s;
+    wx += h * x;
+    wxc += h * x * c;
+    wxs += h * x * s;
+  }
+  const a = (w * wxc - wc * wx) / (w * wcc - wc * wc);
+  const b = wxs / wss;
+  return Math.hypot(a, b);
+};
+
+/**
+ * Frequency domain: the level at `freqHz`, in dB relative to amplitude 1 (a
+ * full-scale sine reads 0 dB), is within `expectedDb` ± `tolerance`. The core of
+ * EQ tests (`docs/06-testing.md` §2.2). Single-port inference (multi-port
+ * throws); the channel is ch 0 for a single channel, and `opts.channel` is
+ * required for multiple channels (unspecified throws, to prevent a silent blind
+ * spot).
+ *
+ * A nonzero `freqHz` reads the amplitude of that one frequency
+ * ({@link toneAmplitude}): a pure tone reads its amplitude wherever it falls
+ * between FFT bins, and a DC offset does not count. The record must hold at
+ * least one cycle of it. `freqHz` 0 reads the absolute mean of the samples (the
+ * DC level). An `expectedDb` of `-Infinity` passes only when the level is
+ * exactly 0.
  *
  * Chain form: `expect(result).toHaveGainAtFreq(freqHz, expectedDb, tolerance, opts?)` (`@unworklet/test/extend`).
  */
@@ -834,7 +849,11 @@ export function expectGainAtFreq(
   tolerance: number,
   opts: GainAtFreqOptions = {},
 ): void {
-  // Running NaN through the FFT makes magnitude / db NaN, and
+  requireTolerance("expectGainAtFreq", "tolerance", tolerance);
+  if (Number.isNaN(expectedDb)) {
+    throw new Error("expectGainAtFreq: expectedDb must be a number of dB; got NaN");
+  }
+  // Running NaN through the fit makes the amplitude / db NaN, and
   // `Math.abs(NaN - expectedDb) > tolerance` is `false`, which would pass falsely;
   // reject NaN first.
   expectNoNaN(result);
@@ -848,7 +867,7 @@ export function expectGainAtFreq(
   const channels = result.outputs[portName]!;
   let channelIdx: number;
   if (opts.channel !== undefined) {
-    if (opts.channel < 0 || opts.channel >= channels.length) {
+    if (!Number.isInteger(opts.channel) || opts.channel < 0 || opts.channel >= channels.length) {
       throw new Error(
         `expectGainAtFreq: opts.channel ${opts.channel} out of range for port '${portName}' (channels=${channels.length})`,
       );
@@ -865,33 +884,32 @@ export function expectGainAtFreq(
   if (ch.length === 0) {
     throw new Error(`expectGainAtFreq: port '${portName}' channel ${channelIdx} is empty`);
   }
-  const n = nextPow2(ch.length);
-  const real = new Float32Array(n);
-  const imag = new Float32Array(n);
-  for (let i = 0; i < ch.length; i++) real[i] = ch[i]!;
-  fftInPlace(real, imag);
-  const bin = Math.round((freqHz * n) / result.sampleRate);
-  if (bin < 0 || bin >= n / 2) {
+  if (!(freqHz >= 0 && freqHz < result.sampleRate / 2)) {
     throw new Error(
       `expectGainAtFreq: freqHz ${freqHz} out of range for sampleRate ${result.sampleRate} (= Nyquist ${result.sampleRate / 2})`,
     );
   }
-  // Mitigate spectral leakage by taking the max magnitude over bin ± 1, so that
-  // when freqHz does not land exactly on a bin center, the adjacent bins rescue
-  // the otherwise-underestimated amplitude.
-  let mag = 0;
-  const startK = Math.max(0, bin - 1);
-  const endK = bin === 0 ? 0 : Math.min(n / 2 - 1, bin + 1);
-  for (let k = startK; k <= endK; k++) {
-    const reK = real[k]!;
-    const imK = imag[k]!;
-    const m = ((k === 0 ? 1 : 2) * Math.sqrt(reK * reK + imK * imK)) / ch.length;
-    if (m > mag) mag = m;
+  let amplitude: number;
+  if (freqHz === 0) {
+    let sum = 0;
+    for (let i = 0; i < ch.length; i++) sum += ch[i]!;
+    amplitude = Math.abs(sum / ch.length);
+  } else {
+    // Below one cycle the cosine term is nearly the constant one, so the fit
+    // magnifies noise and rounding into the reading, and two samples or fewer
+    // have no fit at all.
+    if (freqHz * ch.length < result.sampleRate) {
+      throw new Error(
+        `expectGainAtFreq: port '${portName}' channel ${channelIdx} has too few samples (${ch.length}) to measure ${freqHz} Hz; a nonzero frequency needs at least one cycle (${Math.ceil(result.sampleRate / freqHz)} samples)`,
+      );
+    }
+    amplitude = toneAmplitude(ch, (2 * Math.PI * freqHz) / result.sampleRate);
   }
-  const db = mag > 0 ? 20 * Math.log10(mag) : Number.NEGATIVE_INFINITY;
-  if (Math.abs(db - expectedDb) > tolerance) {
+  const db = linearToDb(amplitude);
+  const off = db === expectedDb ? 0 : Math.abs(db - expectedDb);
+  if (off > tolerance) {
     throw new Error(
-      `expectGainAtFreq: port '${portName}' channel ${channelIdx} bin ${bin} (= ${freqHz} Hz) gain ${db.toFixed(3)} dB not within ±${tolerance} of expected ${expectedDb} dB`,
+      `expectGainAtFreq: port '${portName}' channel ${channelIdx} at ${freqHz} Hz gain ${db.toFixed(3)} dB not within ±${tolerance} of expected ${expectedDb} dB`,
     );
   }
 }
@@ -911,10 +929,12 @@ export function expectLatency(
   expectedSamples: number,
   opts: { tolerance?: number; channel?: number } = {},
 ): void {
+  const tolerance = opts.tolerance ?? 0;
+  requireFinite("expectLatency", "expectedSamples", expectedSamples);
+  requireTolerance("expectLatency", "opts.tolerance", tolerance);
   // If NaN is present, every max-abs comparison is false and maxIdx stays at its
   // initial value (-1), which would pass falsely; reject NaN first.
   expectNoNaN(result);
-  const tolerance = opts.tolerance ?? 0;
   const ports = Object.keys(result.outputs);
   if (ports.length !== 1) {
     throw new Error(`expectLatency: single-port result expected; got ports=[${ports.join(", ")}]`);
@@ -923,7 +943,7 @@ export function expectLatency(
   const channels = result.outputs[portName]!;
   let channelIdx: number;
   if (opts.channel !== undefined) {
-    if (opts.channel < 0 || opts.channel >= channels.length) {
+    if (!Number.isInteger(opts.channel) || opts.channel < 0 || opts.channel >= channels.length) {
       throw new Error(
         `expectLatency: opts.channel ${opts.channel} out of range for port '${portName}' (channels=${channels.length})`,
       );
@@ -970,6 +990,9 @@ export function expectLatency(
  * Chain form: `expect(result).toHaveDcOffsetUnder(threshold)` (`@unworklet/test/extend`).
  */
 export function expectDcOffsetUnder(result: RenderResultLike, threshold: number): void {
+  if (!(Number.isFinite(threshold) && threshold > 0)) {
+    throw new Error(`expectDcOffsetUnder: threshold must be a finite number > 0; got ${threshold}`);
+  }
   // A NaN mixed into the sum makes the mean NaN, and `NaN >= threshold` is
   // `false`, which would pass falsely.
   expectNoNaN(result);
@@ -1066,6 +1089,7 @@ export function expectMidiOut(
   opts: { tolerance?: number } = {},
 ): void {
   const tolerance = opts.tolerance ?? 0;
+  requireTolerance("expectMidiOut", "opts.tolerance", tolerance);
   const actual = result.events.filter((e) => e.name === portName);
   if (actual.length !== expectedMidiEvents.length) {
     throw new Error(
@@ -1082,10 +1106,13 @@ export function expectMidiOut(
       );
     }
     const expAtSample = e.atSample;
-    if (expAtSample !== undefined && Math.abs(a.atSample - expAtSample) > tolerance) {
-      throw new Error(
-        `expectMidiOut: port '${portName}' event ${i} atSample ${a.atSample} not within ±${tolerance} of expected ${expAtSample}`,
-      );
+    if (expAtSample !== undefined) {
+      requireFinite("expectMidiOut", `expected event ${i} atSample`, expAtSample);
+      if (Math.abs(a.atSample - expAtSample) > tolerance) {
+        throw new Error(
+          `expectMidiOut: port '${portName}' event ${i} atSample ${a.atSample} not within ±${tolerance} of expected ${expAtSample}`,
+        );
+      }
     }
     // Deep-compare the payload (all MidiEvent fields except atSample).
     const { atSample: _atSampleStripped, ...expWithoutAt } = e;
@@ -1114,6 +1141,9 @@ export function expectMidiBalance(
   opts: { hangingNotes?: number } = {},
 ): void {
   const allowed = opts.hangingNotes ?? 0;
+  if (!(Number.isInteger(allowed) && allowed >= 0)) {
+    throw new Error(`expectMidiBalance: opts.hangingNotes must be an integer >= 0; got ${allowed}`);
+  }
   const actual = result.events.filter((e) => e.name === portName);
   const running = new Map<string, number>();
   const strayList: string[] = [];

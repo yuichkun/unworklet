@@ -548,3 +548,24 @@ export function inferAstType(ast: AstNode): ScalarType {
       throw new Error(`statement node '${ast.kind}' cannot appear in expression position`);
   }
 }
+
+const VECTOR_KINDS: ReadonlySet<AstNode["kind"]> = new Set<AstNode["kind"]>([
+  "vecConst",
+  "vecSplat",
+  "vecAdd",
+  "vecSub",
+  "vecMul",
+  "vecDiv",
+  "bufferLoadVec",
+]);
+
+/**
+ * The type a value evaluates to, answering `"f32x4"` for a vector where
+ * `inferAstType` throws, so a caller can name the vector it was handed.
+ */
+export function inferValueType(ast: AstNode): ScalarType | "f32x4" {
+  if (VECTOR_KINDS.has(ast.kind) || (ast.kind === "tempRef" && ast.type === "f32x4")) {
+    return "f32x4";
+  }
+  return inferAstType(ast);
+}

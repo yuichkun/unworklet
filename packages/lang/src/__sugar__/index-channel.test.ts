@@ -311,11 +311,11 @@ test("behavioral: write a build-time constant via channel index (no input depend
 // 5. Adversarial structural edges
 // ───────────────────────────────────────────────────────────────────────────
 
-test("nested channel index as the index of another (input.ch(0)[ input.ch(0)[i] ] — unusual but legal shape)", async () => {
+test("nested channel index as the index of another (input.ch(0)[ i32(input.ch(0)[i]) ] — unusual but legal shape)", async () => {
   // The inner index-read is itself a channel read; both should desugar.
   await expectSameLowering(
-    mono("", `out.ch(0)[i] = input.ch(0)[ input.ch(0)[i].abs() ];`),
-    mono("", `out.ch(0).at(i).write(input.ch(0).at(input.ch(0).at(i).abs()));`),
+    mono("", `out.ch(0)[i] = input.ch(0)[ i32(input.ch(0)[i].abs()) ];`),
+    mono("", `out.ch(0).at(i).write(input.ch(0).at(i32(input.ch(0).at(i).abs())));`),
   );
 });
 

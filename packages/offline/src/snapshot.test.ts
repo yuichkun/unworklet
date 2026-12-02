@@ -169,6 +169,43 @@ test("restore runs the migration chain on a schema-hash mismatch", async () => {
   });
   // The migration renamed legacy → renamed, so the processor reads 99.
   expect(r.outputs.main![0]![0]).toBe(99);
+  expect(r.diagnostics.restoreError).toBeNull();
+});
+
+test("a throwing migration renders from the initial state and reports why in restoreError", async () => {
+  const body = (): { process: () => void } => {
+    const out = audioOutput({ channels: 1, name: "main" });
+    const value = state.i32(7).named("value");
+    return { process: () => forSample((i) => out.ch(0).at(i).write(f32(value.read()))) };
+  };
+  const currentHash = defineProcessor(body).schemaHash;
+  const cause = new Error("migration bug");
+  const proc = defineProcessor(body, {
+    migrations: [
+      {
+        from: "OLDHASH00000000",
+        to: currentHash,
+        migrate: () => {
+          throw cause;
+        },
+      },
+    ],
+  });
+  const config = { sampleRate: 48000, duration: 128 / 48000 };
+  expect((await renderOffline(proc, config)).diagnostics.restoreError).toBeNull();
+  const r = await renderOffline(proc, {
+    ...config,
+    restore: encodeSnapshot("OLDHASH00000000", null, [
+      { name: "value", kind: "state", type: "i32", data: encodeScalar("i32", 99) },
+    ]),
+  });
+  // Like a node whose restore() returns { ok: false }: nothing from the blob lands.
+  expect(Array.from(r.outputs.main![0]!)).toEqual(Array(128).fill(7));
+  expect(r.diagnostics.restoreError).toEqual({
+    step: `OLDHASH0 -> ${currentHash.slice(0, 8)}`,
+    message: "migration bug",
+    cause,
+  });
 });
 
 // ── processor identity gate (issue #28) ──────────────────────────────────────

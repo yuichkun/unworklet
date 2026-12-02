@@ -5,7 +5,7 @@
  *   a + b      → add(a, b)        a == b     → eq(a, b)        -a   → neg(a)
  *   a - b      → sub(a, b)        a != b     → not(eq(a, b))   !b   → not(b)
  *   a * b / %  → mul / div / mod  a < > <= >=→ lt / gt / lte / gte
- *   a ** b     → pow(a, b)        c ? x : y  → select(c, x, y)
+ *   a ** b     → pow(a, b)        c ? x : y  → select(c, x, y) +a   → a
  *
  * Dispatch is type-directed (`isDspExpr`): an operator lowers iff an operand is —
  * or lowers to — a `Node<T>`. A bare `State<T>` operand is wrapped in `.read()`;
@@ -17,7 +17,7 @@
 
 import ts from "typescript";
 
-import { isDspExpr, isSugarBinaryOperator } from "../classify.ts";
+import { isDspExpr, isSugarBinaryOperator, isSugarPrefixOperator } from "../classify.ts";
 import { visitAndRead } from "./bareState.ts";
 
 export const BINARY_FN: Partial<Record<ts.SyntaxKind, string>> = {
@@ -64,11 +64,12 @@ export function tryOperator(
   }
   if (
     ts.isPrefixUnaryExpression(node) &&
-    (node.operator === ts.SyntaxKind.MinusToken ||
-      node.operator === ts.SyntaxKind.ExclamationToken) &&
+    isSugarPrefixOperator(node.operator) &&
     isDspExpr(checker, node.operand)
   ) {
     const x = operand(node.operand);
+    // Left as JS, `+x` would run ToNumber on a Node and give NaN.
+    if (node.operator === ts.SyntaxKind.PlusToken) return x;
     return call(node.operator === ts.SyntaxKind.MinusToken ? "neg" : "not", [x]);
   }
   if (ts.isConditionalExpression(node) && isDspExpr(checker, node.condition)) {

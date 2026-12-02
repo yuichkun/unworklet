@@ -135,6 +135,16 @@ test("unary minus and logical not lower; ternary lowers to select", () => {
   expect(bnot).toContain("not(b.read())");
 });
 
+test("unary plus on a DSP value lowers to its operand; on a number it stays", () => {
+  const c = code(
+    mono(
+      "const s = state.f32(0).named();\nconst K = 3;\n",
+      `out.ch(0)[i] = +input.ch(0)[i] * +K + +s;`,
+    ),
+  );
+  expect(c).toContain("add(mul(input.ch(0).at(i), +K), s.read())");
+});
+
 test("number op number is NOT lowered (stays build-time JS)", () => {
   const c = code(mono("", `out.ch(0)[i] = input.ch(0)[i] * (2 + 3);`));
   expect(c).toContain("mul(input.ch(0).at(i), (2 + 3))");
@@ -201,6 +211,19 @@ process(() => { forSample((i) => { out.ch(0)[i] = input.ch(0)[i]; }); });`;
   // ambient `Node<ScalarType>` would draw a bogus operator error against the f32 ops.
   // The user's explicit parens around `(1 - coef)` are preserved verbatim.
   expect(c).toContain('add(mul(coef, x), mul((sub(1, coef)), ($prev as Node<"f32">)))');
+});
+
+test("$prev's slot scalar follows an un-annotated operator return, not the param", () => {
+  const src = `const sg = defineSubgraph(() => ({
+  smooth: (n: Node<"i32">) => f32(n) * 0.5 + $prev * 0.5,
+  count: () => $prev + i32(1),
+}));
+const out = audioOutput({ channels: 1, name: "main" });
+const s = instantiate(sg, { name: "s" });
+process(() => { forSample((i) => { out.ch(0)[i] = 0; }); });`;
+  const c = code(src);
+  expect(c).toContain('add(mul(f32(n), 0.5), mul(($prev as Node<"f32">), 0.5))');
+  expect(c).toContain('add(($prev as Node<"i32">), i32(1))');
 });
 
 test("$prev's slot scalar follows a return annotation, not the param (bool param, f32 return)", () => {

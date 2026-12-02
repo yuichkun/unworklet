@@ -62,15 +62,16 @@ test("offline delivers a sysex message at the 1020-byte boundary whole", async (
   ]);
 });
 
-test("offline ignores oversized sysex addressed to an undeclared port", async () => {
-  const result = await renderOffline(sysexEcho, {
-    sampleRate: 48000,
-    duration: 128 / 48000,
-    events: [
-      { name: "missing", atSample: 0, payload: { type: "sysex", data: new Uint8Array(1021) } },
-    ],
-  });
-  expect(result.events).toEqual([]);
+test("offline reports an undeclared port before the size of the sysex sent to it", async () => {
+  await expect(
+    renderOffline(sysexEcho, {
+      sampleRate: 48000,
+      duration: 128 / 48000,
+      events: [
+        { name: "missing", atSample: 0, payload: { type: "sysex", data: new Uint8Array(1021) } },
+      ],
+    }),
+  ).rejects.toThrow(/event "missing" has no matching event\.midi/);
 });
 
 test("unsupported sysex cannot evict a note from a full note-only MIDI queue", async () => {
@@ -102,6 +103,7 @@ test("unsupported sysex cannot evict a note from a full note-only MIDI queue", a
     ],
   });
   expect(Array.from(result.outputs.main![0]!)).toEqual(Array(128).fill(136));
+  expect(result.diagnostics.undeliveredEvents).toBe(1);
 });
 
 for (const [capacity, count] of [
@@ -252,7 +254,7 @@ test("inbound noteOn: handler stores the note, observable in output", async () =
   expect(result.outputs.main![0]![128]).toBe(67);
 });
 
-test("inbound cc + pitchBend decode correctly in the handler", async () => {
+test("inbound cc + pitchBend decode correctly in the handler, the bend as 0..16383 centered at 8192", async () => {
   const proc = defineProcessor(() => {
     const out = audioOutput({ channels: 2, name: "main" });
     const midiIn = event.midi({ from: "main", name: "midiIn" });
@@ -273,20 +275,70 @@ test("inbound cc + pitchBend decode correctly in the handler", async () => {
       },
     };
   });
+  const bends = [9000, 0, 8192, 16383];
   const result = await renderOffline(proc, {
     sampleRate: 48000,
-    duration: 128 / 48000,
+    duration: (128 * bends.length) / 48000,
     events: [
       {
         name: "midiIn",
         payload: { type: "cc", channel: 0, controller: 74, value: 99 },
         atSample: 0,
       },
-      { name: "midiIn", payload: { type: "pitchBend", channel: 0, value: 9000 }, atSample: 0 },
+      ...bends.map((value, block) => ({
+        name: "midiIn",
+        payload: { type: "pitchBend" as const, channel: 0, value },
+        atSample: 128 * block,
+      })),
     ],
   });
   expect(result.outputs.main![0]![0]).toBe(99);
-  expect(result.outputs.main![1]![0]).toBe(9000); // 14-bit value survives lsb/msb split
+  // Unsigned 14-bit, as sent: full down 0, wheel at rest 8192, full up 16383.
+  expect(bends.map((_, block) => result.outputs.main![1]![128 * block])).toEqual(bends);
+});
+
+test("an inbound noteOn with velocity 0 reaches noteOn handlers with velocity 0, not noteOff handlers", async () => {
+  const proc = defineProcessor(() => {
+    const out = audioOutput({ channels: 3, name: "main" });
+    const midiIn = event.midi({ from: "main", name: "midiIn" });
+    const velocity = state.i32(-1);
+    const noteOns = state.i32(0);
+    const noteOffs = state.i32(0);
+    return {
+      process: () => {
+        midiIn.onEvent("noteOn", ({ velocity: v }) => {
+          velocity.write(v);
+          noteOns.write(noteOns.read().add(1));
+        });
+        midiIn.onEvent("noteOff", () => {
+          noteOffs.write(noteOffs.read().add(1));
+        });
+        forSample((i) => {
+          out.ch(0).at(i).write(f32(velocity.read()));
+          out.ch(1).at(i).write(f32(noteOns.read()));
+          out.ch(2).at(i).write(f32(noteOffs.read()));
+        });
+      },
+    };
+  });
+  const note = (type: "noteOn" | "noteOff", velocity: number, block: number) => ({
+    name: "midiIn",
+    payload: { type, channel: 0, note: 60, velocity },
+    atSample: 128 * block,
+  });
+  const result = await renderOffline(proc, {
+    sampleRate: 48000,
+    duration: (128 * 3) / 48000,
+    events: [note("noteOn", 100, 0), note("noteOn", 0, 1), note("noteOff", 0, 2)],
+  });
+  const [velocity, noteOns, noteOffs] = result.outputs.main!;
+  // Per block: the velocity the noteOn handler saw, noteOn calls, noteOff calls.
+  const at = (n: number) => [velocity![n], noteOns![n], noteOffs![n]];
+  expect([at(0), at(128), at(256)]).toEqual([
+    [100, 1, 0],
+    [0, 2, 0],
+    [0, 2, 1],
+  ]);
 });
 
 test("outbound noteOn: emitIf surfaces a MidiEvent in result.events", async () => {
@@ -390,6 +442,36 @@ test("event<T> emit inside a MIDI handler does not corrupt the drain (Ex8-style)
   expect(result.outputs.main![0]![0]).toBe(64); // last note wins
 });
 
+test("offline delivers MIDI events in time order, keeping array order for equal times", async () => {
+  const proc = defineProcessor(() => {
+    const keys = event.midi({ from: "main", name: "keys" });
+    const played = event<{ note: number }>({ to: "main", name: "played" });
+    return {
+      process: () => {
+        keys.onEvent("noteOn", ({ note, atSample }) => played.emitIf(true, { atSample, note }));
+      },
+    };
+  });
+  const noteOn = (note: number, atSample: number) => ({
+    name: "keys",
+    atSample,
+    payload: { type: "noteOn", channel: 0, note, velocity: 100 },
+  });
+  const result = await renderOffline(proc, {
+    sampleRate: 48000,
+    duration: 256 / 48000,
+    events: [noteOn(3, 100), noteOn(1, 10), noteOn(5, 200), noteOn(4, 100), noteOn(2, 50)],
+  });
+  // The handler runs in delivery order, so the emitted events record it.
+  expect(result.events.map((e) => [(e.payload as { note: number }).note, e.atSample])).toEqual([
+    [1, 10],
+    [2, 50],
+    [3, 100],
+    [4, 100],
+    [5, 72],
+  ]);
+});
+
 test("sysex bridge: ingest, rewrite device-id byte, re-emit (Ex9-style)", async () => {
   const MAX_SYSEX_LEN = 64;
   const bridge = defineProcessor(() => {
@@ -451,6 +533,7 @@ test("offline drops a sysex event sent to a port with no sysex region (no crash)
     ],
   });
   expect(r.outputs.main![0]![0]).toBe(0); // no note delivered, default state
+  expect(r.diagnostics.undeliveredEvents).toBe(1);
 });
 
 test("sysex emit with a runtime-negative length is dropped, never a ~4 GiB memory.copy", async () => {

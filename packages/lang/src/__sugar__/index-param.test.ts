@@ -228,8 +228,9 @@ test("a-rate off-by-one: gain[i] reads sample i (strictly monotonic gain)", asyn
   const decls = P("gain");
   const uwk = mono(decls, `out.ch(0).at(i).write(input.ch(0).at(i) * gain[i]);`);
   const x = new Float32Array(N).fill(1);
-  const gain = ramp(0.5, 3.5);
-  for (let i = 1; i < N; i++) if (gain[i]! <= gain[i - 1]!) gain[i] = gain[i - 1]! + 0.125;
+  // Distinct f32-exact steps that stay inside the declared [0, 4]: renderOffline
+  // clamps automation to the range, as an AudioParam does.
+  const gain = Array.from({ length: N }, (_, i) => 0.5 + i / 64);
   const got = await render1(uwk, { gain }, x);
   for (let i = 0; i < N; i++) expect(got[i]!).toBeCloseTo(gain[i]!, 5);
 });

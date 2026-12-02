@@ -212,7 +212,8 @@ for (const capacity of [16, 32, 512] as const) {
           const offlineHeader = header(instance, base, seed);
           const process = instance.process.bind(instance);
           instance.process = () => {
-            offlineFifo.push(schedule[block++]!);
+            // renderOffline hands a quantum's events over in time order.
+            offlineFifo.push(schedule[block++]!.toSorted((a, b) => a.offset - b.offset));
             assertWire(instance.memory.buffer, base, region, offlineFifo);
             const expected = offlineFifo.drain();
             new Int32Array(instance.memory.buffer, layout.regions.states.slots.count!, 1)[0] = 0;

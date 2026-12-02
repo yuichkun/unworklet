@@ -7,6 +7,105 @@ lockstep, so one entry covers all of them.
 This project is pre-1.0: the minor is the breaking-change axis, matching npm's
 `^0.1.0` range semantics (`^0.1.0` accepts `0.1.x` and refuses `0.2.0`).
 
+## Unreleased
+
+### Breaking
+
+- **Graph capture rejects a value of the wrong type at a write, index or
+  offset.** A state or buffer write takes the slot's type, an audio output
+  sample and a `readInterpolated` position take `f32`, a buffer index, a sample
+  offset and an emit's `atSample`, `length` and MIDI fields take `i32`, an emit
+  `cond` takes `bool`, and `storeVec` takes `f32x4`. A value of another type built
+  a module that WebAssembly rejected at render ("expected type i32, found
+  f32"); the error now names the position and both types (stable ID
+  `value-type-mismatch`). Convert the value as the error says, such as
+  `i32(x)` or `f32(x)`. `bool` and `i32` still pass for each other.
+
+- **A buffer declaration rejects a size below 1, `NaN`, `Infinity`, or a
+  missing options object** (stable ID `illegal-buffer-size`). Such a size let
+  writes land in the next buffer, moved the next buffer back over the previous
+  one, or made the render trap with "memory access out of bounds". `state.buffer.f32(100)` declared a
+  buffer of size `undefined`; write `state.buffer.f32({ size: 100 })`. A
+  fractional size of at least 1 still holds `floor(size)` elements.
+
+- **`renderOffline` rejects schedule entries it cannot deliver.** A message or
+  event whose name matches no declaration, a non-integer `atQuantum`, and a
+  sysex event longer than its port's limit throw before the first quantum,
+  wherever they are scheduled. An event for an unknown port and a fractional
+  `atQuantum` used to be dropped without a word, and a misspelled message or an
+  oversized sysex threw only when its quantum was rendered. Correct the name,
+  give `atQuantum` the intended integer quantum, or split the sysex transfer.
+
+- **`renderOffline` hands inputs, params and MIDI to the processor as the
+  browser runtime does**, so renders that hit these cases change: an input
+  given fewer channels than its port declares repeats channel 0 into the rest
+  instead of leaving them silent, param values are clamped to the declared
+  range, a k-rate param holds its value at each quantum's first sample, and
+  `config.events` arrive in `atSample` order (events at one sample keep their
+  array order) instead of array order. Listen to and regenerate goldens
+  rendered from such configs.
+
+- **`@unworklet/test` matchers reject arguments that made them pass any
+  audio.** A `NaN`, infinite or negative tolerance, a `NaN` or infinite
+  threshold or expected sample position, a DC threshold that is not above 0, a
+  `hangingNotes` that is not a non-negative integer, and a `NaN` `expectedDb`
+  throw. A fractional or `NaN` channel index throws as out of range. Pass
+  finite values in range.
+
+- **`expectGainAtFreq` reads the level of the tone at exactly the requested
+  frequency.** It read the nearest FFT bins, so a tone between bins read low
+  (3.9 dB low at 1001.95 Hz over 4096 samples), and a DC offset counted as a
+  low tone (a 0.5 offset passed as -6 dB at 10 Hz). An expected level or a
+  tolerance chosen to match 0.6.0's reading may need updating. A nonzero
+  frequency needs at least one full cycle in the channel; 0 Hz still reads the
+  absolute mean.
+
+### Added
+
+- `renderOffline` result `diagnostics` reports `undeliveredEvents`,
+  `undeliveredMessages` and `restoreError`. The counters cover config entries
+  that never reached the processor: scheduled outside the rendered quanta,
+  evicted from a full ring (oldest first, as the browser ring evicts), or, for
+  events, sysex sent to a port with no sysex handler. `restoreError` carries
+  the error of a `config.restore` whose migration failed; the render starts from
+  the initial state, as a failed live `restore()` leaves the node. A test that
+  compares `diagnostics` with deep equality needs the three fields.
+
+### Fixed
+
+- A value used several times in one expression is emitted once. Nested reuse
+  such as repeated `e = e.mul(e)` emitted its innermost value 2^depth times (16
+  levels gave 1.2 MB of WebAssembly, now 320 bytes) and spent about a minute in
+  analysis at 24 levels. Rendered sound is unchanged, an expression without a
+  repeated operand emits the same bytes, and a diagnostic for a reused node is
+  reported once instead of once per path.
+
+- `encodeWav` stores the integer bit depths (8, 16, 24 and 32) at full scale.
+  It stored a 0.5 sample as 1 LSB, so those files were nearly silent (about
+  -90 dB at 16 bit); re-encode integer-depth files written with 0.6.0. 8-bit is
+  stored unsigned around 128, and `NaN` as silence.
+
+- A long `renderOffline` schedule no longer costs quanta × entries: each
+  message and event is placed once instead of every quantum rescanning the
+  lists.
+
+- `.uwk.ts` lowers unary `+` on a DSP value as the value itself. It ran
+  JavaScript's `+` on the node, gave `NaN`, and rendered silence without an
+  error.
+
+- `.uwk.ts` gives the `$prev` slot the type of a method's return expression
+  when the return uses operators. Such a return used to type the slot from the
+  first `Node<T>` parameter, or `f32`, so an `i32` counter, an `f32` average of
+  an `i32` input, or a `bool` result failed to build or wrote into a slot of
+  the wrong type.
+
+### Docs
+
+- The guide gives a pitch bend handler's value as 0..16383 with the wheel at
+  rest at 8192, the range `node.midi.<name>.send` and an outbound `emitIf`
+  take; it said 14-bit signed. It also states that a noteOn with velocity 0
+  reaches noteOn handlers, not noteOff handlers.
+
 ## 0.6.0 — 2026-11-12
 
 `?worklet` processors play on an `AudioContext` at any sample rate and render

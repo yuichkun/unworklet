@@ -13,7 +13,7 @@
 
 import ts from "typescript";
 
-import { classify, isDspExpr, isSugarBinaryOperator } from "../classify.ts";
+import { classify, isDspExpr, isSugarBinaryOperator, isSugarPrefixOperator } from "../classify.ts";
 
 /** A direct operand of a SUGAR operator the operator pass will read-wrap. A
  * JS-boolean ternary is NOT lowered, so its branches are NOT operator operands. */
@@ -26,10 +26,7 @@ function isSugarOperatorOperand(checker: ts.TypeChecker, node: ts.Node): boolean
   if (ts.isBinaryExpression(p) && isSugarBinaryOperator(p.operatorToken.kind)) {
     return p.left === node || p.right === node;
   }
-  if (
-    ts.isPrefixUnaryExpression(p) &&
-    (p.operator === ts.SyntaxKind.MinusToken || p.operator === ts.SyntaxKind.ExclamationToken)
-  ) {
+  if (ts.isPrefixUnaryExpression(p) && isSugarPrefixOperator(p.operator)) {
     return p.operand === node;
   }
   if (ts.isConditionalExpression(p) && isDspExpr(checker, p.condition)) {

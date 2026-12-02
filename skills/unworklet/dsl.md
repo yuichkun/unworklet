@@ -114,7 +114,7 @@ same way as arithmetic inside the helper.
 | --------------------------------------- | -------------------------------------- |
 | `a + b` `a - b` `a * b` `a / b` `a % b` | `add` `sub` `mul` `div` `mod` `(a, b)` |
 | `a ** b`                                | `pow(a, b)`                            |
-| `-a` `!b`                               | `neg(a)` `not(b)`                      |
+| `-a` `!b` `+a`                          | `neg(a)` `not(b)` `a`                  |
 | `a == b` / `a === b`                    | `eq(a, b)`                             |
 | `a != b` / `a !== b`                    | `not(eq(a, b))`                        |
 | `a < b` `a > b` `a <= b` `a >= b`       | `lt` `gt` `lte` `gte` `(a, b)`         |
@@ -129,7 +129,7 @@ The editor plugin and `unworklet-tsc` use the same helper bindings and preserve
 diagnostics on authored calls and operands.
 Type-only imports keep their type roles when a generated helper uses the same name.
 
-Closed operator set: [cite: packages/lang/src/classify.ts :: `export function isSugarBinaryOperator(`] (`isSugarBinaryOperator`). Method chains
+Closed operator sets: [cite: packages/lang/src/classify.ts :: `export function isSugarBinaryOperator(`] (`isSugarBinaryOperator`) and [cite: packages/lang/src/classify.ts :: `export function isSugarPrefixOperator(`] (`isSugarPrefixOperator`). Method chains
 interoperate with operators in the same body (core `Node` methods classify as
 DSP): `raw.mul(I32_SCALE).tanh()`, `shaped.sub(dcPrev * DC_POLE)`.
 
@@ -227,8 +227,13 @@ port.emitIf(c, p);
 Inside a `defineSubgraph` method, `$prev` is that method's previous-call return
 value. Lowering injects a hidden `state` slot per method that uses it, rewrites
 `$prev` → `slot.read()`, and stores each return into the slot. The slot follows
-the method's return type, including single-quoted, double-quoted, and aliased
-`Node<T>` annotations. Generated names do not shadow authored bindings.
+the method's return type: its `Node<T>` annotation (single-quoted, double-quoted,
+or aliased), else the returned expression read through operator sugar
+(`() => $prev + i32(1)` counts in `i32`; a comparison or `!` gives `bool`), else
+the first `Node<T>` parameter, else `f32`. Annotate the return when the value
+comes from a local or helper written with operator sugar, which TypeScript types
+as `number`. — [cite: packages/lang/src/passes/prev.ts :: `function exprScalar(`]
+Generated names do not shadow authored bindings.
 
 ```ts
 const onepole = defineSubgraph((coef: Node<"f32">) => ({
@@ -351,6 +356,9 @@ state.buffer.f32({ size: number }): Buffer<"f32">
 //          .f64 | .i32 | .i64 | .bool | .u8   (u8 surfaces as i32)
 ```
 
+- `size` is a finite number of at least `1`. A smaller size, `NaN`, `Infinity`,
+  or a call without the options object (`state.buffer.f32(100)`) is rejected at
+  capture (`illegal-buffer-size`). — [cite: packages/core/src/dsl/declarations.ts :: `if (!Number.isFinite(size) || size < 1) {`]
 - Handle: `.read(i) → Node<T>`, `.write(i, v)`,
   `.readInterpolated(pos: Node<"f32"> | number) → Node<T>` (2-tap), order-free
   `.named(name)` / `.expose(options)`. — [cite: packages/core/src/dsl/declarations.ts :: `function makeBufferHandle<`]
@@ -488,9 +496,15 @@ event.midi({ to:   "main"; name; capacity?: Capacity }): MidiOutputHandle  // ou
 - Per-event-type handler field shapes (all fields are `Node<"i32">`; combine
   with `f32(...)` for float math). The source of truth is `MidiEvent` in
   `packages/core/src/types.ts`:
-  - `"noteOn"` / `"noteOff"` — `{ channel, note, velocity, atSample }`
+  - `"noteOn"` / `"noteOff"` — `{ channel, note, velocity, atSample }`. A noteOn
+    with velocity 0, which many keyboards send instead of a noteOff, reaches
+    `"noteOn"` handlers with `velocity` 0 and never `"noteOff"` handlers, so a
+    handler that ends notes must treat it as a release, as `expectMidiBalance`
+    does. — [cite: packages/core/src/compile/emit.ts :: `const nibble = MIDI_STATUS_NIBBLE[eventType]!;`]
   - `"cc"` (control change) — `{ channel, controller, value, atSample }`
-  - `"pitchBend"` — `{ channel, value, atSample }` (value is 14-bit signed)
+  - `"pitchBend"` — `{ channel, value, atSample }`; `value` is unsigned 14-bit,
+    0..16383, with the wheel at rest (no bend) at 8192. `node.midi.<name>.send`
+    and an outbound `emitIf` take the same range. — [cite: packages/core/src/midiWire.ts :: `value: data1 | (data2 << 7)`]
   - `"programChange"` — `{ channel, program, atSample }`
   - `"channelPressure"` — `{ channel, pressure, atSample }`
   - `"aftertouch"` (poly key pressure) — `{ channel, note, pressure, atSample }`
@@ -534,9 +548,9 @@ const hz = state.f32(440).named();
 const gate = state.f32(0).named();
 const phase = state.f32(0).named();
 process(() => {
-  keys.onEvent("noteOn", ({ note }) => {
+  keys.onEvent("noteOn", ({ note, velocity }) => {
     hz.write(exp(f32(note - 69) * (Math.LN2 / 12)) * 440);
-    gate.write(1);
+    gate.write(f32(velocity > 0)); // a velocity-0 noteOn is a release
   });
   keys.onEvent("noteOff", () => gate.write(0));
   forSample((i) => {
@@ -635,6 +649,15 @@ keys.onEvent("noteOn", ({ note }) => {
   hz.write(exp(f32(note - 69) * (Math.LN2 / 12)) * 440);
 });
 ```
+
+**Writes, indexes and offsets take one type each.** A state or buffer write takes
+the slot's type, an audio output sample and a `readInterpolated` position take
+`f32`, a buffer index, a sample offset and an emit's `atSample`, `length` and
+MIDI fields take `i32`, an emit `cond` takes `bool`, and `storeVec` takes
+`f32x4`. A value of another type is rejected at graph capture with an error that
+names the position and both types, such as `state "count".write() value expects
+i32, got f32` (stable ID `value-type-mismatch`). `bool` and `i32` pass for each
+other, because a `bool` is stored as `0` or `1`. — [cite: packages/core/src/dsl/declarations.ts :: `function checkValueType(`]
 
 ### Math / logic free-functions
 

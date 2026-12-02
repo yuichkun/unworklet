@@ -17,6 +17,11 @@ explicit alternative — see `dsl.md`). Either way it reduces to a
 Cite `packages/test/package.json` (exports `.` + `./extend`), `packages/offline/package.json` (exports `.`).
 
 - `@unworklet/offline` → `renderOffline`, `encodeWav`, `decodeWav` (+ types).
+  `encodeWav(channels, sampleRate, { bitDepth? })` writes 32-bit float by default,
+  bit-exact; an integer `bitDepth` (`"8"` / `"16"` / `"24"` / `"32"`) stores
+  `sample × 2^(bits − 1)`, rounded and clamped (8-bit unsigned around 128), the
+  scale `expectAudioMatchesGolden` divides by. `decodeWav` returns integer PCM as
+  the stored integers. ([cite: packages/offline/src/encodeWav.ts :: `function toIntegerPcm(`])
 - `@unworklet/test` → all plain matchers + `sine` / `midi` / etc. helpers.
 - `@unworklet/test/extend` → side-effect import; registers the 19 chain matchers via `expect.extend`.
 - `@unworklet/test` peer-deps `vitest@^3 || ^4` and `@unworklet/core` (it imports `expect` from `vitest`).
@@ -76,11 +81,14 @@ function renderOffline<C>(
 - `sampleRate: number`
 - `duration: number` — seconds; rounded UP to a whole number of render quanta.
 - `renderQuantumSize?: number` — samples per `process()` call (default 128), as an `AudioContext` created with a `renderSizeHint` renders. The processor is compiled for it (`ctx.renderQuantumSize`); a positive integer, else `compile` throws `TypeError`.
-- `inputs?: Record<string, Float32Array[]>` — key = `audioInput({name})` port; value = per-channel arrays.
-- `params?: Record<string, number[]>` — key = `param.named(...)`. `[]` / omitted = declared default; length 1 = constant; length > 1 = per-sample automation.
-- `messages?: { name: string; payload: unknown; atQuantum?: number }[]` — main→worklet (index of the `renderQuantumSize`-sample call, default 0).
-- `events?: { name: string; payload: unknown; atSample: number }[]` — inbound events / MIDI; `atSample` is ABSOLUTE.
+- `inputs?: Record<string, Float32Array[]>` — key = `audioInput({name})` port; value = per-channel arrays. A port given fewer arrays than its `channels` repeats channel 0 in the rest, as the browser up-mixes a mono source.
+- `params?: Record<string, number[]>` — key = `param.named(...)`. `[]` / omitted = declared default; length 1 = constant; length > 1 = per-sample automation. Values are clamped to the declared `[min, max]`, as an `AudioParam` clamps them; a `k-rate` param takes one value per quantum, the one at its first sample.
+- `messages?: { name: string; payload: unknown; atQuantum?: number }[]` — main→worklet (integer index of the `renderQuantumSize`-sample call, default 0; a fractional index throws).
+- `events?: { name: string; payload: unknown; atSample: number }[]` — inbound events / MIDI; `atSample` is ABSOLUTE. Delivered in `atSample` order; entries at the same sample keep their array order.
 - `profile?: string`, `restore?: Uint8Array` (initial-state injection + migration).
+
+A `messages` / `events` entry whose `name` matches no declared `event({ from: "main" })` /
+`event.midi({ from: "main" })` throws before rendering, wherever it is scheduled.
 
 Duration rounds up to whole quanta of `renderQuantumSize` samples. Durations expressed as an exact
 quantum sample count divided by the sample rate retain that count despite floating-point
@@ -105,6 +113,18 @@ rounds up to another quantum.
   or the source `buffer.u8`. `0` unless a processor asks to ship more than can
   leave whole; assert it when the length is computed at runtime, since a
   dropped message is indistinguishable from one that was never emitted.
+- `diagnostics.undeliveredEvents: number` — `config.events` entries that never
+  reached their port: scheduled outside the rendered quanta, a sysex sent to a
+  port without a sysex handler, or evicted oldest-first because more arrived
+  than the port's `capacity` before the processor drained them (the browser
+  ring evicts the same way). `0` when every event arrived.
+- `diagnostics.undeliveredMessages: number` — the same count for
+  `config.messages` (outside the rendered quanta, or evicted from a full ring).
+- `diagnostics.restoreError: { step: string; message: string; cause: unknown } | null`
+  — when a `migrate` step throws on `config.restore`, the `error` that
+  `node.restore()` returns with `{ ok: false }`; the render then starts from
+  the processor's initial state, as the failed live restore leaves the node's
+  state. `null` otherwise.
 
 Repeat renders of the SAME processor value at the SAME `sampleRate` reuse the
 compiled artifact automatically (the compile dominates wall time; instantiation
@@ -117,7 +137,9 @@ rendered.
 Cite `packages/test/src/index.ts`. `result` = `RenderOfflineResult` (a hand-built
 result-shaped object is also accepted — `diagnostics` is optional on the matcher
 input side, exported as `RenderResultLike`). All throw on failure; `void` return
-unless noted.
+unless noted. They also throw, instead of passing, on an argument no assertion
+can use: a NaN, infinite or negative tolerance, a NaN or infinite threshold or
+expected sample position, or a NaN `expectedDb`.
 
 Audio compare:
 
@@ -134,13 +156,13 @@ Level / stability:
 - `expectRmsUnder(result, dbfs: number)` — RMS < dBFS. ([cite: packages/test/src/index.ts :: `export function expectRmsUnder(`])
 - `expectMaster(result, opts?: { peakDbfs?: number; rmsDbfs?: number })` — defaults peak `-0.1`, rms `-14`; always also NaN-checks. ([cite: packages/test/src/index.ts :: `export function expectMaster(`])
 - `expectSilence(result, opts?: { tolerance?: number })` — every sample 0 ± tol (default 0). ([cite: packages/test/src/index.ts :: `export function expectSilence(`])
-- `expectDcOffsetUnder(result, threshold: number)` — |mean| per channel < threshold. ([cite: packages/test/src/index.ts :: `export function expectDcOffsetUnder(`])
+- `expectDcOffsetUnder(result, threshold: number)` — |mean| per channel < threshold; `threshold` must be finite and > 0. ([cite: packages/test/src/index.ts :: `export function expectDcOffsetUnder(`])
 
 Timing / spectrum (single-port; multichannel needs `channel`):
 
 - `expectPeakAtSample(result, expectedAtSample: number, opts?: { tolerance?: number; port?: string })` — index of max|x|; multi-PORT needs `port`. ([cite: packages/test/src/index.ts :: `export function expectPeakAtSample(`])
 - `expectLatency(result, expectedSamples: number, opts?: { tolerance?: number; channel?: number })` — impulse delay; single-port; multichannel needs `channel`. ([cite: packages/test/src/index.ts :: `export function expectLatency(`])
-- `expectGainAtFreq(result, freqHz: number, expectedDb: number, tolerance: number, opts?: { channel?: number })` — internal FFT; DC uses the absolute mean amplitude without the positive-frequency doubling factor; `tolerance` is the POSITIONAL 4th arg; single-port; multichannel needs `channel`. ([cite: packages/test/src/index.ts :: `export function expectGainAtFreq(`])
+- `expectGainAtFreq(result, freqHz: number, expectedDb: number, tolerance: number, opts?: { channel?: number })` — the level at `freqHz` in dB relative to amplitude 1 (a full-scale sine reads 0 dB). A nonzero `freqHz` is a Hann-weighted least-squares sine fit at exactly that frequency, plus a constant: a pure tone reads its amplitude wherever it falls between FFT bins, a DC offset does not count, and the channel must hold at least one cycle of `freqHz` (fewer samples throw). `freqHz` 0 reads the absolute mean (DC). `expectedDb` `-Infinity` passes only for a level of exactly 0. `tolerance` is the POSITIONAL 4th arg; single-port; multichannel needs `channel`. ([cite: packages/test/src/index.ts :: `export function expectGainAtFreq(`])
 
 Events / MIDI / state:
 
@@ -149,7 +171,7 @@ Events / MIDI / state:
 - `expectEventCount(result, name: string, expectedCount: number)`. ([cite: packages/test/src/index.ts :: `export function expectEventCount(`])
 - `expectStateMatches(result, expectedSnapshot: Uint8Array)` — byte-exact snapshot blob. ([cite: packages/test/src/index.ts :: `export function expectStateMatches(`])
 - `expectMidiOut(result, portName: string, expectedMidiEvents: ExpectedMidiEvent[], opts?: { tolerance?: number })` — ordered MIDI on a `midiOutput` / `event.midi({to})` port. `ExpectedMidiEvent = MidiEvent & { atSample?: number }` (omit `atSample` = ignore timing). ([cite: packages/test/src/index.ts :: `export function expectMidiOut(`], [cite: packages/test/src/index.ts :: `export type ExpectedMidiEvent =`])
-- `expectMidiBalance(result, portName: string, opts?: { hangingNotes?: number })` — noteOn/noteOff balance; a velocity-zero noteOn terminates a note just like noteOff; an unmatched termination always fails. `hangingNotes` is an upper bound (default `0`) on unclosed noteOns; there is no "unlimited" sentinel — passing `-1` / `Infinity` does not disable the check and will still fail. If you only want to observe the count without asserting a bound, skip this matcher and read `result.events.filter((e) => e.name === portName && e.payload.type === "noteOn").length` directly. ([cite: packages/test/src/index.ts :: `export function expectMidiBalance(`])
+- `expectMidiBalance(result, portName: string, opts?: { hangingNotes?: number })` — noteOn/noteOff balance; a velocity-zero noteOn terminates a note just like noteOff; an unmatched termination always fails. `hangingNotes` is an integer upper bound (default `0`) on unclosed noteOns; there is no "unlimited" sentinel — `-1`, `Infinity`, `NaN` or a fraction throws. If you only want to observe the count without asserting a bound, skip this matcher and read `result.events.filter((e) => e.name === portName && e.payload.type === "noteOn").length` directly. ([cite: packages/test/src/index.ts :: `export function expectMidiBalance(`])
 
 `SnapshotOptions = { snapshotPath?: string; snapshotName?: string; sampleRate?: number; tolerance?: number; port?: string }` ([cite: packages/test/src/index.ts :: `export type SnapshotOptions =`]). Precedence: `snapshotPath` > `snapshotName` > auto-infer from test name. Chain-form automatic names count assertions within each test and reset for retries, repeats, and watch reruns. Concurrent tests should use the test context’s `expect`.
 
