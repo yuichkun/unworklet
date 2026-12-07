@@ -165,8 +165,13 @@ export function emptySnapshot(): FsSnapshot {
   };
 }
 
-const ambientPathFor = (selfDir: string): string => `${selfDir}/__uwk_ambient__.d.ts`;
-const inputPathFor = (selfDir: string): string => `${selfDir}/__uwk_input__.ts`;
+// TypeScript normalizes every root file name to `/` before asking the host for
+// it, so a virtual keyed by a backslash path (a Windows `path.resolve` result)
+// would never be found.
+const virtualPath = (selfDir: string, name: string): string =>
+  `${selfDir.replaceAll("\\", "/")}/${name}`;
+const ambientPathFor = (selfDir: string): string => virtualPath(selfDir, "__uwk_ambient__.d.ts");
+const inputPathFor = (selfDir: string): string => virtualPath(selfDir, "__uwk_input__.ts");
 
 const virtualsFor = (source: string, selfDir: string): Record<string, string> => ({
   [ambientPathFor(selfDir)]: AMBIENT_DTS,
