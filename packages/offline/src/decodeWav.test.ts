@@ -77,3 +77,64 @@ test("`decodeWav` throws on invalid input (= non-WAV bytes)", () => {
   const garbage = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
   expect(() => decodeWav(garbage)).toThrow();
 });
+
+/** WAV with a `WAVE_FORMAT_EXTENSIBLE` fmt chunk (as `ffmpeg -c:a pcm_f32le` writes). */
+const extensibleWav = (
+  subFormat: 1 | 3,
+  write: (dv: DataView, o: number) => void,
+  length: number,
+  numChannels = 1,
+): Uint8Array => {
+  const bits = 32;
+  const bytes = 4;
+  const dataBytes = length * bytes;
+  const dv = new DataView(new ArrayBuffer(68 + dataBytes));
+  const ascii = (o: number, s: string) => {
+    for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i));
+  };
+  ascii(0, "RIFF");
+  dv.setUint32(4, 60 + dataBytes, true);
+  ascii(8, "WAVE");
+  ascii(12, "fmt ");
+  dv.setUint32(16, 40, true);
+  dv.setUint16(20, 0xfffe, true);
+  dv.setUint16(22, numChannels, true);
+  dv.setUint32(24, 48000, true);
+  dv.setUint32(28, 48000 * bytes * numChannels, true);
+  dv.setUint16(32, bytes * numChannels, true);
+  dv.setUint16(34, bits, true);
+  dv.setUint16(36, 22, true);
+  dv.setUint16(38, bits, true);
+  dv.setUint32(40, 4, true);
+  dv.setUint32(44, subFormat, true);
+  dv.setUint16(48, 0, true);
+  dv.setUint16(50, 0x10, true);
+  [0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71].forEach((b, i) => dv.setUint8(52 + i, b));
+  ascii(60, "data");
+  dv.setUint32(64, dataBytes, true);
+  for (let i = 0; i < length; i++) write(dv, 68 + i * bytes);
+  return new Uint8Array(dv.buffer);
+};
+
+test("`decodeWav` reads EXTENSIBLE 32-bit IEEE float as float values", () => {
+  const samples = [0, 0.25, -0.5, 0.75];
+  const wav = extensibleWav(3, (dv, o) => dv.setFloat32(o, samples[(o - 68) / 4]!, true), 4);
+  expect(Array.from(decodeWav(wav).channels[0]!)).toEqual(samples);
+});
+
+test("`decodeWav` keeps EXTENSIBLE 32-bit integer PCM as raw signed ints", () => {
+  const ints = [0, 2 ** 30, -(2 ** 30), -(2 ** 31)];
+  const wav = extensibleWav(1, (dv, o) => dv.setInt32(o, ints[(o - 68) / 4]!, true), 4);
+  expect(Array.from(decodeWav(wav).channels[0]!)).toEqual(ints);
+});
+
+test("`decodeWav` de-interleaves EXTENSIBLE 32-bit float stereo", () => {
+  const interleaved = [0.5, -1, 0.25, 0.125];
+  const wav = extensibleWav(3, (dv, o) => dv.setFloat32(o, interleaved[(o - 68) / 4]!, true), 4, 2);
+  const decoded = decodeWav(wav);
+  expect(decoded.channels.map((c) => Array.from(c))).toEqual([
+    [0.5, 0.25],
+    [-1, 0.125],
+  ]);
+  expect(decoded.sampleRate).toBe(48000);
+});

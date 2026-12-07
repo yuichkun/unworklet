@@ -349,7 +349,13 @@ export function expectAudioMatchesGolden(
   requireTolerance("expectAudioMatchesGolden", "opts.tolerance", opts?.tolerance ?? 0);
   const bytes = readFileSync(wavPath);
   const wav = new wavefile.WaveFile(bytes);
-  const floatingPoint = wav.bitDepth === "32f" || wav.bitDepth === "64";
+  const fmt = wav.fmt as { audioFormat: number; subformat: number[] };
+  // wavefile reports an EXTENSIBLE (0xFFFE) IEEE-float header as "32"; the
+  // first SubFormat GUID word carries the real format tag (3 = float).
+  const floatingPoint =
+    wav.bitDepth === "32f" ||
+    wav.bitDepth === "64" ||
+    (fmt.audioFormat === 0xfffe && fmt.subformat[0] === 3);
   if (!floatingPoint && !["8", "16", "24", "32"].includes(wav.bitDepth)) {
     throw new Error(`expectAudioMatchesGolden: unsupported WAV bit depth '${wav.bitDepth}'`);
   }
@@ -381,6 +387,8 @@ export type SnapshotOptions = {
   tolerance?: number;
   port?: string;
 };
+
+const MAX_FILENAME_BYTES = 255;
 
 const snapshotCounters = new Map<string, number>();
 const snapshotTestBoundary: { lastKey: string | undefined } = { lastKey: undefined };
@@ -478,9 +486,18 @@ const resolveSnapshotPath = (state: SnapshotResolutionState, opts: SnapshotOptio
   // them distinct (a safety net so an entirely-unsafe test name never creates a
   // hidden file). Normal test names contain ASCII / Unicode, so safeName is
   // non-empty.
-  const slug = safeName.length > 0 ? safeName : "_";
   const hash = shortHash(state.currentTestName);
-  return join(dir, "__snapshots__", `${base}__${slug}_${hash}__${counter}.wav`);
+  const suffix = `_${hash}__${counter}.wav`;
+  // Filesystems cap one path element at 255 bytes; the hash covers the full
+  // name, so cutting the slug (at a code-point boundary) keeps names distinct.
+  let slugBudget = MAX_FILENAME_BYTES - Buffer.byteLength(`${base}__${suffix}`);
+  let slug = "";
+  for (const ch of safeName) {
+    slugBudget -= Buffer.byteLength(ch);
+    if (slugBudget < 0) break;
+    slug += ch;
+  }
+  return join(dir, "__snapshots__", `${base}__${slug.length > 0 ? slug : "_"}${suffix}`);
 };
 
 /**
@@ -644,14 +661,23 @@ export async function expectAudioMatchesSnapshot(
 }
 
 /**
- * One-line wrapper for "no NaN and every sample finite" (no divergence). A
- * stability sanity check for IIR feedback / long renders (`docs/06-testing.md`
- * §2.2). Audio level is not considered, so it passes even when clipping.
+ * The DSP stayed finite: every output sample is finite, and the render scrubbed
+ * no NaN / ±Infinity to 0 (`result.diagnostics.scrubbedSamples === 0`, checked
+ * when the result carries diagnostics). A stability sanity check for IIR
+ * feedback / long renders. Audio level is not considered, so it passes even
+ * when clipping or carrying DC; pair it with `expectPeakUnder` /
+ * `expectDcOffsetUnder` / `expectMaster` for level.
  *
  * Chain form: `expect(result).toBeStable()` (`@unworklet/test/extend`).
  */
 export function expectStable(result: RenderResultLike): void {
   expectNoNaN(result);
+  const scrubbed = result.diagnostics?.scrubbedSamples ?? 0;
+  if (scrubbed > 0) {
+    throw new Error(
+      `expectStable: ${scrubbed} output samples were non-finite (NaN / ±Infinity) and scrubbed to 0 (result.diagnostics.scrubbedSamples)`,
+    );
+  }
 }
 
 export type MasterOptions = {
@@ -660,7 +686,7 @@ export type MasterOptions = {
 };
 
 /**
- * One-line wrapper for a default master-bus check: no NaN, peak < `opts.peakDbfs`
+ * One-line wrapper for a default master-bus check: `expectStable`, peak < `opts.peakDbfs`
  * (default `-0.1`), and RMS < `opts.rmsDbfs` (default `-14`). `expectStable` ⊂
  * `expectMaster` (master includes stability plus clip / excessive-loudness
  * detection). The NaN check is always on (every numerical matcher guards itself
@@ -674,7 +700,7 @@ export function expectMaster(result: RenderResultLike, opts: MasterOptions = {})
   const rmsDbfs = opts.rmsDbfs ?? -14;
   requireFinite("expectMaster", "opts.peakDbfs", peakDbfs);
   requireFinite("expectMaster", "opts.rmsDbfs", rmsDbfs);
-  expectNoNaN(result);
+  expectStable(result);
   expectPeakUnder(result, peakDbfs);
   expectRmsUnder(result, rmsDbfs);
 }
