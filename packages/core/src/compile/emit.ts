@@ -972,9 +972,11 @@ function f32ToBufferElement(
  * an f32 local, and i0 = trunc(pos) is held in an i32 local (= avoids double
  * evaluation). frac = pos - i0, a = buf[i0], b = buf[i0+1], result =
  * a + (b - a)·frac. Like `clampBufferIndex`, a runtime pos saturates instead of
- * reaching past the buffer: pos is clamped to [0, size - 1] (NaN to 0) and i0 to
- * size - 2, so pos = size - 1 reads the last element with frac 1. A one-element
- * buffer reads its element at both taps. The interpolation is done in the f32
+ * reaching past the buffer: pos is clamped to [0, size - 1] (NaN to 0) and the
+ * second tap to size - 1, so pos = size - 1 reads the last element at both taps
+ * with frac 0 and returns it exactly (interpolating from size - 2 with frac 1
+ * would compute a + (b - a)·1, which f32 can round away or overflow). A
+ * one-element buffer reads its element at both taps. The interpolation is done in the f32
  * domain (= convert the element to f32, compute, then convert back to the
  * element's scalar type). f64 buffers are also done in the f32 domain (= no
  * audible difference for wavetable use, same approach as Q17).
@@ -998,7 +1000,6 @@ function emitBufferReadInterpolated(
   const pos = (): number => mod.local.get(positionLocal, f);
   const size = layout.regions.buffers.lengths[node.name]!;
   const lastPos = (): number => mod.f32.const(size - 1);
-  const lastI0 = (): number => mod.i32.const(Math.max(0, size - 2));
   const aF32 = bufferElementToF32(
     mod,
     et,
@@ -1010,7 +1011,13 @@ function emitBufferReadInterpolated(
     emitBufferLoad(
       mod,
       et,
-      bufferElementPtr(mod, base, et, size === 1 ? i0() : mod.i32.add(i0(), mod.i32.const(1))),
+      // i1 = i0 + (i0 < size - 1): the next element, or i0 itself at the last one.
+      bufferElementPtr(
+        mod,
+        base,
+        et,
+        mod.i32.add(i0(), mod.i32.lt_s(i0(), mod.i32.const(size - 1))),
+      ),
     ),
   );
   // frac = pos - f32(i0)
@@ -1036,7 +1043,6 @@ function emitBufferReadInterpolated(
       ),
       mod.local.set(positionLocal, mod.select(mod.f32.gt(pos(), lastPos()), lastPos(), pos())),
       mod.local.set(indexLocal, mod.i32.trunc_s_sat.f32(pos())),
-      mod.local.set(indexLocal, mod.select(mod.i32.gt_s(i0(), lastI0()), lastI0(), i0())),
       f32ToBufferElement(mod, et, interp),
     ],
     resultTy,

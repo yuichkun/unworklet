@@ -264,6 +264,40 @@ test("readInterpolated saturates a runtime position to [0, size - 1] and treats 
   ]);
 });
 
+test("readInterpolated at or past the last position returns the last element exactly", async () => {
+  // Interpolating from size - 2 with frac 1 would compute a + (b - a)·1 in
+  // f32: [1, 1e-8] would give 0, and [3e38, -3e38] would overflow b - a.
+  const proc = defineProcessor(() => {
+    const input = audioInput({ channels: 1, name: "main" });
+    const out = audioOutput({ channels: 2, name: "main" });
+    const a = state.buffer.f32({ size: 2 });
+    const b = state.buffer.f32({ size: 2 });
+    return {
+      process: () => {
+        a.write(0, 1);
+        a.write(1, 1e-8);
+        b.write(0, 3e38);
+        b.write(1, -3e38);
+        forSample((i) => {
+          out
+            .ch(0)
+            .at(i)
+            .write(a.readInterpolated(input.ch(0).at(i)));
+          out
+            .ch(1)
+            .at(i)
+            .write(b.readInterpolated(input.ch(0).at(i)));
+        });
+      },
+    };
+  });
+  const x = new Float32Array(DEFAULT_RENDER_QUANTUM_SIZE);
+  x.set([1, 5, Infinity]);
+  const { outputs } = await render(proc, { inputs: { main: [x] } });
+  expect([...outputs.main![0]!.subarray(0, 3)]).toEqual(Array(3).fill(Math.fround(1e-8)));
+  expect([...outputs.main![1]!.subarray(0, 3)]).toEqual(Array(3).fill(Math.fround(-3e38)));
+});
+
 test("readInterpolated on a one-element buffer reads that element at any position", async () => {
   const proc = defineProcessor(() => {
     const input = audioInput({ channels: 1, name: "main" });
