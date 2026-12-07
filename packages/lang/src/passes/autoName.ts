@@ -37,24 +37,6 @@ export function rootCallee(expr: ts.Expression): string | undefined {
   return ts.isIdentifier(e) ? e.text : undefined;
 }
 
-/** Whether the chain already contains a call to a method named `method`. */
-function hasMethodCall(expr: ts.Expression, method: string): boolean {
-  let e: ts.Expression = expr;
-  for (;;) {
-    if (ts.isCallExpression(e)) {
-      if (ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === method) {
-        return true;
-      }
-      e = e.expression;
-    } else if (ts.isPropertyAccessExpression(e)) {
-      e = e.expression;
-    } else {
-      break;
-    }
-  }
-  return false;
-}
-
 /** The method name of a call whose callee is `obj.method(...)`, else undefined. */
 export function calledMethod(call: ts.CallExpression): string | undefined {
   return ts.isPropertyAccessExpression(call.expression) ? call.expression.name.text : undefined;
@@ -164,6 +146,45 @@ function withExposeOptions(
   ]);
 }
 
+/** The calls of a declaration chain, outermost first. */
+function chainCalls(expr: ts.Expression): ts.CallExpression[] {
+  const calls: ts.CallExpression[] = [];
+  let e: ts.Expression = expr;
+  for (;;) {
+    if (ts.isCallExpression(e)) {
+      calls.push(e);
+      e = e.expression;
+    } else if (ts.isPropertyAccessExpression(e)) {
+      e = e.expression;
+    } else {
+      return calls;
+    }
+  }
+}
+
+/** Rebuild `expr` with the chain call `target` replaced by `replacement`. */
+function replaceInChain(
+  expr: ts.Expression,
+  target: ts.CallExpression,
+  replacement: ts.Expression,
+): ts.Expression {
+  if (expr === target) return replacement;
+  if (ts.isCallExpression(expr)) {
+    return f.updateCallExpression(
+      expr,
+      replaceInChain(expr.expression, target, replacement),
+      expr.typeArguments,
+      expr.arguments,
+    );
+  }
+  const access = expr as ts.PropertyAccessExpression;
+  return f.updatePropertyAccessExpression(
+    access,
+    replaceInChain(access.expression, target, replacement),
+    access.name,
+  );
+}
+
 /** Compute the auto-named initializer, or undefined if nothing to do. */
 function autoNamedInit(
   init: ts.Expression,
@@ -173,29 +194,46 @@ function autoNamedInit(
   coreExpose: Set<ts.Declaration>,
 ): ts.Expression | undefined {
   const root = rootCallee(init);
-  const outer = ts.isCallExpression(init) ? init : undefined;
-  const outerMethod = outer !== undefined ? calledMethod(outer) : undefined;
-
-  // `.expose({...})` (param / state / buffer) — the name lives in the expose
-  // options; derive it from the binding when absent, never clobber an explicit one.
-  if (outer !== undefined && outerMethod === "expose") {
+  const calls = chainCalls(init);
+  const isCoreExpose = (call: ts.CallExpression): boolean => {
     const receiver = ts.getOriginalNode(
-      (outer.expression as ts.PropertyAccessExpression).expression,
+      (call.expression as ts.PropertyAccessExpression).expression,
     );
     const declarations = checker
       .getNonNullableType(checker.getTypeAtLocation(receiver))
       .getProperty("expose")?.declarations;
     // A mixed core/custom union can resolve its call signature to core alone.
     // Every possible receiver method must originate from a core declaration.
-    if (!declarations?.length || !declarations.every((decl) => coreExpose.has(decl)))
-      return undefined;
-    if (optionsHaveName(outer)) return undefined;
-    return argIsInjectable(outer)
-      ? withNameInOptions(outer, name)
-      : withExposeOptions(outer, name, coreModule);
+    return !!declarations?.length && declarations.every((decl) => coreExpose.has(decl));
+  };
+
+  // `.named("x")` / `.expose({ name })` anywhere in the chain (before or after the
+  // type method) is an explicit name: it always wins over the binding.
+  if (
+    calls.some(
+      (call) =>
+        (calledMethod(call) === "named" && call.arguments.length > 0) ||
+        (calledMethod(call) === "expose" && optionsHaveName(call)),
+    )
+  ) {
+    return undefined;
+  }
+  // `.expose({...})` (param / state / buffer, pre- or post-hoc) — the name lives in
+  // the expose options; derive it from the binding.
+  const expose = calls.find((call) => calledMethod(call) === "expose");
+  if (expose !== undefined) {
+    if (!isCoreExpose(expose)) return undefined;
+    return replaceInChain(
+      init,
+      expose,
+      argIsInjectable(expose)
+        ? withNameInOptions(expose, name)
+        : withExposeOptions(expose, name, coreModule),
+    );
   }
   // A no-arg `.named()` marker on a name-optional state / buffer — fill the name.
-  if (outer !== undefined && outerMethod === "named" && outer.arguments.length === 0) {
+  const outer = calls[0];
+  if (outer !== undefined && calledMethod(outer) === "named") {
     return f.updateCallExpression(outer, outer.expression, outer.typeArguments, [
       f.createStringLiteral(name),
     ]);
@@ -209,9 +247,8 @@ function autoNamedInit(
   ) {
     return withNameInOptions(init, name);
   }
-  // `param.<T>({...})` — name lives on a trailing `.named(...)`; append one (unless
-  // the param is already named or exposed).
-  if (root === "param" && !hasMethodCall(init, "named") && !hasMethodCall(init, "expose")) {
+  // `param.<T>({...})` — name lives on a trailing `.named(...)`; append one.
+  if (root === "param") {
     return f.createCallExpression(f.createPropertyAccessExpression(init, "named"), undefined, [
       f.createStringLiteral(name),
     ]);
