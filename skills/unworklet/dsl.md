@@ -306,9 +306,16 @@ audioInput<C>({ channels: C, name: string }):  AudioInputHandle<C>
 audioOutput<C>({ channels: C, name: string }): AudioOutputHandle<C>
 ```
 
-- `.ch(c)` → a channel view for any channel index. `.left` / `.right` are
+- `.ch(c)` → a channel view for an integer channel index in
+  `[0, channels - 1]`. Any other `c` is rejected at capture
+  (`audio-channel-out-of-range`), so a loop over channels must stop at the
+  port's own `channels`. — [cite: packages/core/src/dsl/declarations.ts :: `function checkChannel(`]
+- `.left` / `.right` are
   getters present **only when `channels === 2`**; on a non-stereo port they
   throw, pointing you at `.ch(...)`. — [cite: packages/core/src/dsl/declarations.ts :: `function defineStereoOnlyGuards(`]
+- Port names are unique per direction: two `audioInput`s (or two
+  `audioOutput`s) with one name fail at capture
+  (`duplicate-audio-port-name`). An input and an output may share a name. — [cite: packages/core/src/dsl/declarations.ts :: `function checkAudioPortName(`]
 - Input view: `view.at(i) → Node<"f32">`. Output view: `view.at(i).write(v)`.
 - In `.uwk.ts`: `input.left[i]` / `out.ch(c)[i] = v` (index sugar, §2).
 
@@ -321,6 +328,14 @@ param.f32({ default: number; min: number; max: number;
 
 - Chain (order-free): `.named(name)`, `.expose(options)` (§ExposeOptions).
   `param.named("x").f32({…})` ≡ `param.f32({…}).named("x")`.
+- Every param needs a non-empty name, unique within the processor; a missing
+  name fails at capture (`param-missing-name`) and a repeated one fails as
+  `duplicate-param-name`. A param inside a subgraph keeps its own name — the
+  instance name is not prefixed — so a subgraph that declares a param can be
+  instantiated only once per processor. — [cite: packages/core/src/dsl/declarations.ts :: `function checkParamName(`] [cite: packages/core/src/dsl/declarations.ts :: `export function checkParamsNamed(`]
+- `min <= default <= max` with a finite `default`, or capture fails
+  (`illegal-param-range`). An infinite `min` / `max` means no limit: it becomes
+  ±3.4028235e38, the range an `AudioParam` has by default. — [cite: packages/core/src/dsl/declarations.ts :: `function paramRange(`]
 - Read a sample: `param.at(i) → Node<"f32">` (`.uwk.ts`: `param[i]`).
 - The host `AudioParam` is reachable on the main thread as `node.params.<name>` (§5).
 - — [cite: packages/core/src/dsl/declarations.ts :: `export type ParamOptions =`] [cite: packages/core/src/dsl/declarations.ts :: `function makeParam(`] [cite: packages/core/src/dsl/declarations.ts :: `export const param: ParamChain =`]
@@ -359,6 +374,9 @@ state.buffer.f32({ size: number }): Buffer<"f32">
 - `size` is a finite number of at least `1`. A smaller size, `NaN`, `Infinity`,
   or a call without the options object (`state.buffer.f32(100)`) is rejected at
   capture (`illegal-buffer-size`). — [cite: packages/core/src/dsl/declarations.ts :: `if (!Number.isFinite(size) || size < 1) {`]
+- A fractional size, such as `(1116 * ctx.sampleRate) / 44100`, holds
+  `floor(size)` elements; `buffer.size`, the index bounds and snapshots all use
+  that count. — [cite: packages/core/src/dsl/declarations.ts :: `size: Math.floor(size),`]
 - Handle: `.read(i) → Node<T>`, `.write(i, v)`,
   `.readInterpolated(pos: Node<"f32"> | number) → Node<T>` (2-tap), order-free
   `.named(name)` / `.expose(options)`. — [cite: packages/core/src/dsl/declarations.ts :: `function makeBufferHandle<`]
@@ -747,6 +765,10 @@ instantiate(subgraph, ...args, options?: { name?: string }): methods
   construct it explicitly: `instantiate(onepole, f32(0.2))`. A bare `number` or
   `boolean` there is a type error. A plain-`number` config arg, such as
   `(sr: number) => …`, takes a number. — [cite: packages/core/src/processor.ts :: `...rest: [...Args, CreateSubgraphOptions?]`]
+- A trailing `{ name }` object is the instance options only when it comes
+  after every parameter the subgraph lambda declares, defaulted ones included:
+  for `(config = { name: "d" }) => …`, `instantiate(sg, { name: "x" })` passes
+  `{ name: "x" }` as `config`. — [cite: packages/core/src/processor.ts :: `function declaredParamCount(`]
 - An instance with a named / persistent / published internal slot **must** be
   given an explicit `{ name }` (snapshot-path stability). — [cite: packages/core/src/processor.ts :: `if (instanceName === undefined) {`]
 
