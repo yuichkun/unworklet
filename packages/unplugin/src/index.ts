@@ -42,7 +42,7 @@ import {
   seedUnworkletDir,
 } from "@unworklet/lang";
 import { createUnplugin, type UnpluginOptions } from "unplugin";
-import type { Plugin } from "vite";
+import type { InlineConfig, Plugin } from "vite";
 import { createServer, version as viteVersion } from "vite-plus";
 
 import { workletsDts } from "@unworklet/lang";
@@ -250,14 +250,24 @@ const computeProcessorName = (
   return `${exportName}__${srcSuffix}__${revisionHash}`;
 };
 
+/**
+ * The parent config the build-time evaluation reproduces, so the evaluated
+ * processor sees the same mode, env, defines and aliases as the bundled one.
+ */
+type EvaluationConfig = Pick<InlineConfig, "root" | "mode" | "define" | "envDir" | "envPrefix"> & {
+  resolve?: Pick<NonNullable<InlineConfig["resolve"]>, "alias">;
+};
+
 // A separate graph owns every relative helper evaluation. External packages keep
 // their native identity; changing only the entry's URL cannot refresh helpers
 // already held in Node's permanent ESM cache.
-const importFresh = async (sourcePath: string): Promise<Record<string, unknown>> => {
+const importFresh = async (
+  sourcePath: string,
+  config: EvaluationConfig,
+): Promise<Record<string, unknown>> => {
   const server = await createServer({
-    root: path.dirname(sourcePath),
+    ...config,
     configFile: false,
-    envFile: false,
     logLevel: "silent",
     server: { middlewareMode: true, hmr: false, watch: null, ws: false },
     optimizeDeps: { noDiscovery: true },
@@ -296,8 +306,11 @@ const importFresh = async (sourcePath: string): Promise<Record<string, unknown>>
  * to temp siblings, imported, then removed. (Node `import()` does not run the Vite
  * transform pipeline, so the build path cannot rely on the `transform` hook.)
  */
-const loadProcessorModuleFresh = async (sourcePath: string): Promise<Record<string, unknown>> => {
-  if (!isUwkSource(sourcePath)) return importFresh(sourcePath);
+const loadProcessorModuleFresh = async (
+  sourcePath: string,
+  config: EvaluationConfig,
+): Promise<Record<string, unknown>> => {
+  if (!isUwkSource(sourcePath)) return importFresh(sourcePath, config);
   const cleanup: string[] = [];
   // Materialization is inside the try so a partial failure cannot strand sibling
   // temps in the consumer's source tree.
@@ -560,13 +573,19 @@ const detectWorkletQuery = (source: string): { basePath: string } | null => {
   return { basePath: source.slice(0, queryIdx) };
 };
 
-const resolveAgainstImporter = (
+/**
+ * The file a `?worklet` specifier names, found by the bundler's own resolver so
+ * root-relative, bare, aliased and extensionless specifiers mean what they mean
+ * in any other import.
+ */
+const resolveWorkletSource = async (
+  resolve: (source: string, importer?: string) => Promise<{ id: string } | null>,
   basePath: string,
   importer: string | undefined,
-): string | undefined => {
-  if (path.isAbsolute(basePath)) return basePath;
-  if (!importer) return undefined;
-  return path.resolve(path.dirname(importer), basePath);
+): Promise<string | undefined> => {
+  // Without an importer the id comes from a request URL; only an absolute one names a file.
+  if (!importer && !path.isAbsolute(basePath)) return undefined;
+  return (await resolve(basePath, importer))?.id;
 };
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -639,8 +658,8 @@ const assetBaseName = (sourcePath: string): string => {
   return base;
 };
 
-const compileBuildProcessor = async (sourcePath: string) => {
-  const sourceModule = await loadProcessorModuleFresh(sourcePath);
+const compileBuildProcessor = async (sourcePath: string, config: EvaluationConfig) => {
+  const sourceModule = await loadProcessorModuleFresh(sourcePath, config);
   const { exportName, processor } = pickCompiledProcessor(sourceModule, sourcePath);
   const result = await compile(processor);
   // The worklet must run on the metadata of the graph that produced the bytes.
@@ -838,11 +857,12 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
   };
   const findSnapshot = (sourcePath: string, hash: string): CompileSnapshot | undefined =>
     snapshotsBySource.get(sourcePath)?.find((s) => s.hash === hash);
+  let evaluationConfig: EvaluationConfig = {};
   const buildProcessors = new Map<string, ReturnType<typeof compileBuildProcessor>>();
   const loadBuildProcessor = (sourcePath: string): ReturnType<typeof compileBuildProcessor> => {
     let pending = buildProcessors.get(sourcePath);
     if (!pending) {
-      pending = compileBuildProcessor(sourcePath);
+      pending = compileBuildProcessor(sourcePath, evaluationConfig);
       buildProcessors.set(sourcePath, pending);
     }
     return pending;
@@ -943,6 +963,15 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
         (config as { server?: { headers?: Record<string, string> } }).server?.headers ?? {};
       pageCoep = resolvedHeaders["Cross-Origin-Embedder-Policy"];
       if (!isServe) {
+        // Serve evaluates processors in the dev server itself.
+        evaluationConfig = {
+          root: config.root,
+          mode: config.mode,
+          define: config.define,
+          envDir: config.envDir,
+          envPrefix: config.envPrefix,
+          resolve: { alias: config.resolve.alias },
+        };
         workletWitness.clear();
         return writeWorkletsWitness();
       }
@@ -982,7 +1011,14 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
           const sources = new Set<string>();
           for (const { source, importer } of discoverWorkletImports(projectRoot)) {
             const query = detectWorkletQuery(source);
-            if (query) sources.add(resolveAgainstImporter(query.basePath, importer)!);
+            const resolved =
+              query &&
+              (await resolveWorkletSource(
+                (id, from) => server.pluginContainer.resolveId(id, from),
+                query.basePath,
+                importer,
+              ));
+            if (resolved) sources.add(resolved);
           }
           const importerUrls = new Set<string>();
           for (const source of allowedSources) {
@@ -1164,13 +1200,17 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
         this.error(err instanceof Error ? err.message : String(err));
       }
     },
-    resolveId(source, importer) {
+    async resolveId(source, importer) {
       if (source === DEVBRIDGE_ID) return source;
       if (source.startsWith(WORKLET_ENTRY_PREFIX)) return source;
       if (source.startsWith(COMPILE_WORKER_PREFIX)) return source;
       const detect = detectWorkletQuery(source);
       if (!detect) return undefined;
-      const resolved = resolveAgainstImporter(detect.basePath, importer);
+      const resolved = await resolveWorkletSource(
+        (id, from) => this.resolve(id, from, { skipSelf: true }),
+        detect.basePath,
+        importer,
+      );
       if (!resolved) return undefined;
       allowedSources.add(resolved);
       return `${VIRTUAL_ID_PREFIX}${resolved}`;
@@ -1784,7 +1824,7 @@ ensureClient();
       const sourceModule = isServe
         ? viteDevServer
           ? await ssrLoadSource(viteDevServer, sourcePath)
-          : await loadProcessorModuleFresh(sourcePath)
+          : await loadProcessorModuleFresh(sourcePath, evaluationConfig)
         : (await loadBuildProcessor(sourcePath)).sourceModule;
       // Dev mode: fan watch dependencies out across every transitive file
       // reachable from the processor source = a helper edit invalidates this
@@ -1965,7 +2005,7 @@ ensureClient();
           const mod =
             isServe && server
               ? await ssrLoadSource(server, proc)
-              : await loadProcessorModuleFresh(proc);
+              : await loadProcessorModuleFresh(proc, evaluationConfig);
           workletWitness.set(proc, pickCompiledProcessor(mod, proc).processor.worklet);
         } catch {
           // keep the previous witness; the next successful edit refreshes it

@@ -32,8 +32,9 @@ const configure = async (plugin: ReturnType<typeof unworklet>, root: string): Pr
       command: string;
       root: string;
       base: string;
+      resolve: { alias: [] };
     }) => Promise<void>
-  )({ command: "build", root, base: "/" });
+  )({ command: "build", root, base: "/", resolve: { alias: [] } });
 };
 
 afterEach(() => {
