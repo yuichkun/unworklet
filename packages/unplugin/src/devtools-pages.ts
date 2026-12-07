@@ -25,7 +25,12 @@ export type PageMidiInject = { commands: PageMidiInjectCommand[] };
 
 export type DevPage = { id: string; title: string; url: string };
 export type DevPages = { pages: DevPage[] };
-export type DevPageSnapshots<T> = { pages: Record<string, T> };
+/**
+ * Per-page snapshots. Every update reaches the panel as the whole value, so
+ * `revisions` (bumped on each write of that page) is how a panel tells its
+ * selected page's updates from another page's.
+ */
+export type DevPageSnapshots<T> = { pages: Record<string, T>; revisions: Record<string, number> };
 type Session = NonNullable<
   ReturnType<ViteDevToolsNodeContext["rpc"]["getCurrentRpcSession"]>
 >["meta"];
@@ -36,16 +41,16 @@ export async function setupDevtoolsPages(ctx: ViteDevToolsNodeContext): Promise<
     initialValue: { pages: [] } as DevPages,
   });
   const graph = await ctx.rpc.sharedState.get("unworklet:page-graph", {
-    initialValue: { pages: {} } as DevPageSnapshots<DevAudioGraph>,
+    initialValue: { pages: {}, revisions: {} } as DevPageSnapshots<DevAudioGraph>,
   });
   const state = await ctx.rpc.sharedState.get("unworklet:page-state", {
-    initialValue: { pages: {} } as DevPageSnapshots<DevLiveState>,
+    initialValue: { pages: {}, revisions: {} } as DevPageSnapshots<DevLiveState>,
   });
   const signals = await ctx.rpc.sharedState.get("unworklet:page-signals", {
-    initialValue: { pages: {} } as DevPageSnapshots<DevSignalsState>,
+    initialValue: { pages: {}, revisions: {} } as DevPageSnapshots<DevSignalsState>,
   });
   const midi = await ctx.rpc.sharedState.get("unworklet:page-midi", {
-    initialValue: { pages: {} } as DevPageSnapshots<DevMidiState>,
+    initialValue: { pages: {}, revisions: {} } as DevPageSnapshots<DevMidiState>,
   });
   const inject = await ctx.rpc.sharedState.get("unworklet:page-midi-inject", {
     initialValue: { commands: [] } as PageMidiInject,
@@ -95,6 +100,7 @@ export async function setupDevtoolsPages(ctx: ViteDevToolsNodeContext): Promise<
   let timer: ReturnType<typeof setInterval> | undefined;
   let seq = 0;
   let unscopedSeq = 0;
+  let revision = 0;
   let disposed = false;
   // Idle background tabs remain valid; only a closed transport removes their data.
   const connected = (session: Session): boolean => !!session.peer?.peers.has(session.peer);
@@ -110,6 +116,7 @@ export async function setupDevtoolsPages(ctx: ViteDevToolsNodeContext): Promise<
     for (const shared of [graph, state, signals, midi]) {
       shared.mutate((draft) => {
         delete draft.pages[id];
+        delete draft.revisions[id];
       });
     }
     inject.mutate((draft) => {
@@ -160,6 +167,7 @@ export async function setupDevtoolsPages(ctx: ViteDevToolsNodeContext): Promise<
       if (!owns(pageId)) return;
       graph.mutate((draft) => {
         draft.pages[pageId] = data;
+        draft.revisions[pageId] = ++revision;
       });
       writeGraph(data);
     },
@@ -170,6 +178,7 @@ export async function setupDevtoolsPages(ctx: ViteDevToolsNodeContext): Promise<
       if (!owns(pageId)) return;
       state.mutate((draft) => {
         draft.pages[pageId] = data;
+        draft.revisions[pageId] = ++revision;
       });
       writeState(data);
     },
@@ -180,6 +189,7 @@ export async function setupDevtoolsPages(ctx: ViteDevToolsNodeContext): Promise<
       if (!owns(pageId)) return;
       signals.mutate((draft) => {
         draft.pages[pageId] = data;
+        draft.revisions[pageId] = ++revision;
       });
       writeSignals(data);
     },
@@ -190,6 +200,7 @@ export async function setupDevtoolsPages(ctx: ViteDevToolsNodeContext): Promise<
       if (!owns(pageId)) return;
       midi.mutate((draft) => {
         draft.pages[pageId] = data;
+        draft.revisions[pageId] = ++revision;
       });
       writeMidi(data);
     },

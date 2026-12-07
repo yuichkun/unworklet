@@ -105,7 +105,9 @@ can cancel to zero even when both channels contain audio. A signal in only one
 stereo channel is attenuated by the downmix. A zero reading does not establish
 silence in every channel, and the displayed peak cannot rule out clipping in
 individual channels. Mono output is measured directly; same-polarity stereo
-channels combine in the downmix.
+channels combine in the downmix. Signals lists each node's public `outputs`
+only: a processor without audio ports has no section, although Web Audio gives
+it one silent native output.
 [cite: packages/unplugin/src/index.ts :: `const ensureAnalysers = (awn, outputs) => {`]
 [cite: packages/unplugin/devtools-ui/src/views/SignalsView.vue :: `Waveform, spectrum, RMS and peak measure each output port's mono downmix.`]
 
@@ -113,6 +115,11 @@ Live state renders signed buffers around a zero baseline. For `i64` buffers,
 List preserves exact decimal integers; Bar chart and Waveform are labeled
 approximate because their numeric projections can round values beyond 2^53.
 Large buffers remain stride-downsampled, including their exact List elements.
+A float `state` or buffer element holding NaN, Infinity or -Infinity is shown
+as that text, in Live state and in the Audio graph detail. Charts leave such
+elements out: Waveform breaks its line around them and Bar chart draws no bar.
+Scalar sparklines skip those samples.
+[cite: packages/unplugin/src/devbridge.ts :: `const inexact = s.type === "i64" || !data.every(Number.isFinite);`]
 
 Mouse leave/up releases only mouse-held notes. When the mouse and PC keyboard
 hold the same note, it stays on until both inputs release it. Changing octaves
@@ -133,7 +140,10 @@ plugin adds no runtime import of it, and the DevTools kit remains optional.
 
 The built-in panels read `unworklet:page-graph`, `unworklet:page-state`,
 `unworklet:page-signals`, and `unworklet:page-midi`. Each contains
-`{ pages: { [pageId]: snapshot } }`; `unworklet:pages` lists live page metadata.
+`{ pages: { [pageId]: snapshot }, revisions: { [pageId]: number } }`; a page's
+revision changes on every update of that page, and only then. Subscribers receive
+the whole value on every update, so compare the selected page's revision to tell
+its updates from another page's. `unworklet:pages` lists live page metadata.
 Page telemetry uses the matching `anonymous:unworklet:page-*-update` RPCs with
 `{ pageId, data }`. The server accepts a page's updates only from its registered
 connection.
