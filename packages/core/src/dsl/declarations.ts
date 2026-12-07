@@ -1011,6 +1011,20 @@ function liftEmitFieldValue(
 ): { ast: AstNode; wireType: ScalarType } {
   if (isWrappedNode(raw)) {
     const ast = unwrapAst(raw);
+    // A raw forward of an inbound field is not an expression built against f32:
+    // forward it on the field's sealed wire, even through a Node taken before the
+    // seal (each payload access is a fresh Node). If the seal comes later, the
+    // forward keeps the f32 it was captured with and emit converts the bool word.
+    if (ast.kind === "messageFieldRead" && ast.wireType !== "bool") {
+      const source = getCurrentCapture().declarations.find(
+        (d): d is MessageDeclAst => d.kind === "message" && d.name === ast.name,
+      )!;
+      // The payload proxy registers the field before it hands out the field Node.
+      const sealed = source.fields.find((f) => f.name === ast.field)!;
+      if (sealed.wireType === "bool") {
+        return { ast: { ...ast, wireType: "bool" }, wireType: "bool" };
+      }
+    }
     return { ast, wireType: inferAstType(ast) };
   }
   if (typeof raw === "boolean") {
