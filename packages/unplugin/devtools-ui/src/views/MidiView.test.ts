@@ -287,19 +287,21 @@ test("controller inputs send typed MIDI and pitch bend springs back on release",
   sliders[2]!.dispatchEvent(new PointerEvent("pointerup"));
   await nextTick();
   expect(fixture.injectMidi).toHaveBeenCalledTimes(3);
-  sliders[2]!.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 100 }));
-  await nextTick();
+  // Pitch bend uses the core's unsigned 14-bit value: 0 = full down,
+  // 8192 = centre (rest), 16383 = full up.
+  const bends = () =>
+    fixture.injectMidi.mock.calls.filter(([, e]) => e.type === "pitchBend").map(([, e]) => e.value);
+  for (const clientX of [100, 0, 50]) {
+    sliders[2]!.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX }));
+    await nextTick();
+    sliders[2]!.dispatchEvent(new PointerEvent("pointerup"));
+    await nextTick();
+  }
+  expect(bends()).toEqual([16383, 8192, 0, 8192]);
   expect(fixture.injectMidi).toHaveBeenLastCalledWith("n1.in", {
     type: "pitchBend",
     channel: 0,
-    value: 8191,
-  });
-  sliders[2]!.dispatchEvent(new PointerEvent("pointerup"));
-  await nextTick();
-  expect(fixture.injectMidi).toHaveBeenLastCalledWith("n1.in", {
-    type: "pitchBend",
-    channel: 0,
-    value: 0,
+    value: 8192,
   });
   sliders[3]!.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 100 }));
   await nextTick();
@@ -474,4 +476,55 @@ test("combined route pedals release independently", async () => {
   expect(fixture.injectMidi.mock.calls).toEqual(
     [66, 69].map((controller) => ["n1.in", { type: "cc", channel: 0, controller, value: 0 }]),
   );
+});
+
+test.each([
+  ["window blur", () => window.dispatchEvent(new Event("blur"))],
+  [
+    "the document becoming hidden",
+    () => {
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+  ],
+])("%s releases PC-held notes so the same key can be pressed again", (_, loseFocus) => {
+  key("keydown");
+  loseFocus();
+  expect(fixture.injectMidi.mock.calls).toEqual([
+    ["n1.in", { type: "noteOn", channel: 0, note: 60, velocity: 96 }],
+    released(),
+  ]);
+  key("keyup");
+  key("keydown");
+  expect(fixture.injectMidi).toHaveBeenCalledTimes(3);
+  expect(fixture.injectMidi).toHaveBeenLastCalledWith("n1.in", {
+    type: "noteOn",
+    channel: 0,
+    note: 60,
+    velocity: 96,
+  });
+});
+
+test("the document becoming visible again releases nothing", () => {
+  key("keydown");
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(fixture.injectMidi).toHaveBeenCalledTimes(1);
+});
+
+test("two PC keys holding the same note keep it on until both are released", () => {
+  key("keydown", "k"); // C5 (72) at octave base 60
+  key("keydown", "x"); // octave base 72
+  key("keydown", "a"); // C5 (72) again, from a second physical key
+  key("keyup", "k");
+  expect(fixture.injectMidi.mock.calls.map(([, e]) => `${e.type}:${e.note}`)).toEqual([
+    "noteOn:72",
+  ]);
+  key("keyup", "a");
+  expect(fixture.injectMidi).toHaveBeenLastCalledWith("n1.in", {
+    type: "noteOff",
+    channel: 0,
+    note: 72,
+    velocity: 0,
+  });
 });

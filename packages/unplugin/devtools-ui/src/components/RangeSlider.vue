@@ -19,7 +19,7 @@ interface Props {
   min: number;
   max: number;
   /** When true, the fill grows symmetrically out from the track center.
-      Use for bi-polar values like pitch bend (-8192…0…+8191). */
+      Use for bi-polar values like pitch bend (0…8192…16383). */
   centerOrigin?: boolean;
 }
 

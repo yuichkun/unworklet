@@ -63,7 +63,10 @@ const velocity = ref(96);
 const channel = ref(0);
 const ccController = ref(1); // = modulation wheel (most common dev test target)
 const ccValue = ref(64);
-const pitchBend = ref(0); // -8192 .. +8191; bend wheel springs back to 0 on release
+// Unsigned 14-bit like the core's `pitchBend.value`: 0 = full down, 8192 = centre,
+// 16383 = full up. The bend wheel springs back to the centre on release.
+const PITCH_BEND_CENTER = 8192;
+const pitchBend = ref(PITCH_BEND_CENTER);
 const program = ref(0);
 const pressure = ref(0);
 
@@ -135,8 +138,8 @@ watch(
 
 // ──────────────────────────────────────────────────────────────────
 // Continuous controllers — auto-send on slider input (no Send button).
-// Pitch bend additionally springs back to 0 on pointer release (= hardware
-// bend wheel behaviour).
+// Pitch bend additionally springs back to the centre on pointer release
+// (= hardware bend wheel behaviour).
 // ──────────────────────────────────────────────────────────────────
 
 // Use a `watch` per controller ref instead of `@input` on the slider. Reason:
@@ -164,9 +167,8 @@ watch(pressure, (v) => {
 });
 
 const onPitchBendRelease = (): void => {
-  if (pitchBend.value === 0) return;
-  // Triggers the pitchBend watcher above with value=0.
-  pitchBend.value = 0;
+  // Triggers the pitchBend watcher above unless the wheel is already centred.
+  pitchBend.value = PITCH_BEND_CENTER;
 };
 
 const sendProgramChange = (): void => {
@@ -176,7 +178,7 @@ const sendProgramChange = (): void => {
 // ──────────────────────────────────────────────────────────────────
 // Panic: clear every pressed note + broadcast "All Notes Off" (CC 123 = 0)
 // on every channel. Recovers from stuck notes (= a worklet that missed a
-// noteOff because of overflow, or a PC key released while window unfocused).
+// noteOff because of overflow).
 // ──────────────────────────────────────────────────────────────────
 
 const releaseNotes = (): void => {
@@ -285,17 +287,30 @@ const onWindowKeyUp = (event: KeyboardEvent): void => {
   const note = physicalKeyToMidi.get(key);
   if (note === undefined) return;
   physicalKeyToMidi.delete(key);
-  if (!mouseHeldNotes.has(note)) triggerNoteOff(note);
+  // Another physical key (pressed in a different octave) may hold the same note.
+  if (!mouseHeldNotes.has(note) && ![...physicalKeyToMidi.values()].includes(note))
+    triggerNoteOff(note);
+};
+
+// Once focus leaves this window (another frame, app or tab), the matching keyup
+// goes elsewhere: release held notes now so none stay stuck and the same key can
+// be pressed again on return.
+const onVisibilityChange = (): void => {
+  if (document.visibilityState === "hidden") releaseNotes();
 };
 
 onMounted(() => {
   window.addEventListener("keydown", onWindowKeyDown);
   window.addEventListener("keyup", onWindowKeyUp);
+  window.addEventListener("blur", releaseNotes);
+  document.addEventListener("visibilitychange", onVisibilityChange);
 });
 onBeforeUnmount(() => {
   releaseRoute();
   window.removeEventListener("keydown", onWindowKeyDown);
   window.removeEventListener("keyup", onWindowKeyUp);
+  window.removeEventListener("blur", releaseNotes);
+  document.removeEventListener("visibilitychange", onVisibilityChange);
 });
 
 // ──────────────────────────────────────────────────────────────────
@@ -563,7 +578,7 @@ const octaveLabel = computed(() => `C${Math.floor(octaveBase.value / 12) - 1}`);
             <!-- Controllers grid: label | aux # | slider | value | action.
              Continuous controls (CC / Pitch bend / Pressure) auto-send on
              slider input so the dev can modulate while playing notes. Pitch
-             bend additionally springs back to 0 on pointer release.
+             bend additionally springs back to the centre on pointer release.
              Program change is discrete → keeps its Send button. -->
             <div class="inject-controllers">
               <span class="ctrl-row-label">Velocity</span>
@@ -591,8 +606,8 @@ const octaveLabel = computed(() => `C${Math.floor(octaveBase.value / 12) - 1}`);
               <div class="ctrl-row-aux"></div>
               <RangeSlider
                 v-model="pitchBend"
-                :min="-8192"
-                :max="8191"
+                :min="0"
+                :max="16383"
                 center-origin
                 @release="onPitchBendRelease"
               />
