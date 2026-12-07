@@ -6,7 +6,7 @@
 
 import { expect, test } from "vite-plus/test";
 
-import { expectSameLowering, renderLowered } from "../goldenHarness.ts";
+import { expectSameLowering, lower, renderLowered } from "../goldenHarness.ts";
 
 const SR = 48000;
 const cfg = (inputs?: Record<string, Float32Array[]>, params?: Record<string, number[]>) => ({
@@ -298,4 +298,118 @@ const y = state.f32(0.75).named("y");
     mono(decls, `out.ch(0)[i] = c ? x : y;`),
     mono(decls, `out.ch(0).at(i).write(select(c.read(), x.read(), y.read()));`),
   );
+});
+
+// ─── Classification resolves the type, not its printed name (#188 / #229) ──
+test.each([
+  ["a type alias of Node", `type Sample = Node<"f32">;`, `(x: Sample) => x * 2`],
+  ["a generic constrained to Node", "", `<T extends Node<"f32">>(x: T) => x * 2`],
+  ["a type alias of State", `type S = State<"f32">;`, `(x: S) => x * 2`],
+  [
+    "a generic constrained to an aliased Node",
+    `type Sample = Node<"f32">;`,
+    `<T extends Sample>(x: T) => x * 2`,
+  ],
+])("REGRESSION #188: an operator over %s lowers as DSP", async (_name, alias, helper) => {
+  const isState = alias.includes("State");
+  const source = `import type { Node, State } from "@unworklet/core";
+${alias}
+const out = audioOutput({ channels: 1, name: "main" });
+const s = state.f32(0.25);
+const twice = ${helper};
+process(() => forSample((i) => out.ch(0).at(i).write(twice(${isState ? "s" : "f32(0.25)"}))));
+`;
+  const r = await renderLowered(source, cfg());
+  expect(Array.from(r.outputs.main![0]!.slice(0, 4))).toEqual([0.5, 0.5, 0.5, 0.5]);
+});
+
+test("REGRESSION #229: an array of buffers is an array, its element is the buffer", async () => {
+  const source = `
+const input = audioInput({ channels: 2, name: "main" });
+const out = audioOutput({ channels: 2, name: "main" });
+const lines = [state.buffer.f32({ size: 4 }), state.buffer.f32({ size: 4 })];
+process(() => forSample((i) => {
+  for (let c = 0; c < 2; c++) {
+    lines[c][0] = input.ch(c)[i];
+    out.ch(c)[i] = lines[c][0] * 2 + lines[c].read(0);
+  }
+}));
+`;
+  const r = await renderLowered(
+    source,
+    cfg({ main: [new Float32Array(128).fill(0.25), new Float32Array(128).fill(0.5)] }),
+  );
+  expect(r.outputs.main![0]![0]).toBe(0.75);
+  expect(r.outputs.main![1]![0]).toBe(1.5);
+});
+
+test("REGRESSION #229: an array of channel views indexes the array, not the view", async () => {
+  await expectSameLowering(
+    stereo(
+      "const ins = [input.ch(0), input.ch(1)];",
+      `out.ch(0)[i] = ins[1][i]; out.ch(1)[i] = ins[0][i];`,
+    ),
+    stereo(
+      "const ins = [input.ch(0), input.ch(1)];",
+      `out.ch(0).at(i).write(ins[1].at(i)); out.ch(1).at(i).write(ins[0].at(i));`,
+    ),
+  );
+});
+
+// ─── Chained index writes keep the assigned value (#232) ───────────────────
+test.each([
+  ["two output channels", "", `out.left[i] = out.right[i] = input.ch(0)[i] * 2;`],
+  [
+    "a buffer then an output channel",
+    "const buf = state.buffer.f32({ size: 4 });",
+    `out.left[i] = buf[0] = input.ch(0)[i] * 2; out.right[i] = buf[0];`,
+  ],
+  [
+    "a parenthesized write in a const initializer",
+    "",
+    `const y = (out.left[i] = input.ch(0)[i] * 2); out.right[i] = y;`,
+  ],
+])("REGRESSION #232: a chained index write through %s writes the value", async (_n, d, body) => {
+  const source = `
+const input = audioInput({ channels: 1, name: "main" });
+const out = audioOutput({ channels: 2, name: "main" });
+${d}
+process(() => { forSample((i) => { ${body} }); });
+`;
+  const r = await renderLowered(source, cfg({ main: [new Float32Array(128).fill(0.25)] }));
+  expect(r.outputs.main![0]![0]).toBe(0.5);
+  expect(r.outputs.main![1]![0]).toBe(0.5);
+});
+
+test("REGRESSION #232: a chained write evaluates each operand once, in source order", () => {
+  const lowered = lower(
+    stereo("const buf = state.buffer.f32({ size: 4 });", `out.left[i] = buf[0] = input.ch(0)[i];`),
+  );
+  expect(lowered).toContain(
+    "out.left.at(i).write(((s, k, v) => (s.write(k, v), v))(buf, 0, input.ch(0).at(i)))",
+  );
+});
+
+test.each([
+  ["an expression statement", `out.ch(0)[i] = input.ch(0)[i];`],
+  ["a void operand", `void (out.ch(0)[i] = input.ch(0)[i]);`],
+  ["a comma sequence", `(out.ch(0)[i] = input.ch(0)[i]), (out.ch(0)[i] = input.ch(0)[i]);`],
+  ["a for clause", `for (out.ch(0)[i] = input.ch(0)[i]; false; out.ch(0)[i] = input.ch(0)[i]) {}`],
+])(
+  "REGRESSION #232: an index write whose value is discarded in %s stays a plain write",
+  (_n, body) => {
+    const lowered = lower(mono("", body));
+    expect(lowered).toContain("out.ch(0).at(i).write(input.ch(0).at(i))");
+    expect(lowered).not.toContain("=> (s.write");
+  },
+);
+
+test("REGRESSION #232: an arrow's concise-body index write stays a plain write", () => {
+  const lowered = lower(`
+const input = audioInput({ channels: 1, name: "main" });
+const out = audioOutput({ channels: 1, name: "main" });
+process(() => forSample((i) => (out.ch(0)[i] = input.ch(0)[i])));
+`);
+  expect(lowered).toContain("out.ch(0).at(i).write(input.ch(0).at(i))");
+  expect(lowered).not.toContain("=> (s.write");
 });

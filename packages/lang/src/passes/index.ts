@@ -11,6 +11,14 @@
  *
  * A write is an assignment whose LHS is an element access; the whole assignment
  * is consumed here (so the LHS is never separately rewritten as a read).
+ *
+ * `.write(...)` returns nothing, but a JavaScript assignment evaluates to the
+ * assigned value — which a chained `out.left[i] = out.right[i] = v` passes on.
+ * Where the value is used, the write is wrapped so it still evaluates to `v`
+ * (each operand evaluated once, in source order):
+ *
+ *   out.left[i] = out.right[i] = v
+ *     → out.left.at(i).write(((s, v) => (s.write(v), v))(out.right.at(i), v))
  */
 
 import ts from "typescript";
@@ -32,6 +40,56 @@ function operand(checker: ts.TypeChecker, e: ts.Expression, visit: ts.Visitor): 
   return visitAndRead(checker, e, visit);
 }
 
+/**
+ * Whether an assignment's value is thrown away — a statement, the left of a
+ * comma, a `for (…; …; …)` clause, a `void` operand — so its write needs no value.
+ * An arrow's concise body counts too: `forSample((i) => out.ch(0)[i] = v)` is a
+ * statement in intent, and every DSL callback returns `void`.
+ */
+export function valueDiscarded(node: ts.Expression): boolean {
+  const parent = node.parent;
+  if (ts.isParenthesizedExpression(parent)) return valueDiscarded(parent);
+  if (
+    ts.isExpressionStatement(parent) ||
+    ts.isVoidExpression(parent) ||
+    ts.isArrowFunction(parent)
+  ) {
+    return true;
+  }
+  if (ts.isForStatement(parent)) return parent.initializer === node || parent.incrementor === node;
+  if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.CommaToken) {
+    return parent.left === node || valueDiscarded(parent);
+  }
+  return false;
+}
+
+/** The editor's virtual-code spelling of {@link keepValue}'s callee (open call). */
+export const KEEP_OUTPUT_WRITE = "((s, v) => (s.write(v), v))(";
+export const KEEP_BUFFER_WRITE = "((s, k, v) => (s.write(k, v), v))(";
+
+/**
+ * `((s, v) => (s.write(v), v))(...targets, value)`: a write that evaluates to the
+ * value it writes. The targets are passed as arguments rather than closed over so
+ * nothing the author wrote ends up inside the arrow's own scope.
+ */
+function keepValue(targets: ts.Expression[], value: ts.Expression): ts.Expression {
+  const names = targets.length === 1 ? ["s", "v"] : ["s", "k", "v"];
+  const ids = names.map((n) => f.createIdentifier(n));
+  const write = callMethod(ids[0]!, "write", ids.slice(1));
+  const arrow = f.createArrowFunction(
+    undefined,
+    undefined,
+    names.map((n) => f.createParameterDeclaration(undefined, undefined, n)),
+    undefined,
+    f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+    f.createParenthesizedExpression(f.createCommaListExpression([write, ids.at(-1)!])),
+  );
+  return f.createCallExpression(f.createParenthesizedExpression(arrow), undefined, [
+    ...targets,
+    value,
+  ]);
+}
+
 export function tryIndex(
   checker: ts.TypeChecker,
   node: ts.Node,
@@ -48,8 +106,15 @@ export function tryIndex(
     const obj = ts.visitNode(el.expression, visit) as ts.Expression;
     const idx = operand(checker, el.argumentExpression, visit);
     const val = operand(checker, node.right, visit);
-    if (cls === "outputChannel") return callMethod(callMethod(obj, "at", [idx]), "write", [val]);
-    if (cls === "buffer") return callMethod(obj, "write", [idx, val]);
+    if (cls === "outputChannel") {
+      const slot = callMethod(obj, "at", [idx]);
+      return valueDiscarded(node) ? callMethod(slot, "write", [val]) : keepValue([slot], val);
+    }
+    if (cls === "buffer") {
+      return valueDiscarded(node)
+        ? callMethod(obj, "write", [idx, val])
+        : keepValue([obj, idx], val);
+    }
   }
 
   // Read: `obj[i]`.

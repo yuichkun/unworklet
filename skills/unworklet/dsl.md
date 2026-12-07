@@ -176,6 +176,14 @@ Rewritten by the **object's** type:
 | `buf[i] = v`                                      | `buf.write(i, v)`         | buffer             |
 
 A write is an assignment whose LHS is an element access. — [cite: packages/lang/src/passes/index.ts :: `export function tryIndex(`]
+Like any JavaScript assignment it evaluates to the written value, so a chained
+`out.left[i] = out.right[i] = y` writes `y` to both channels.
+
+The object is classified by the type it resolves to, so a value annotated with
+an alias (`type Sample = Node<"f32">`) or a generic constrained to a DSP type
+(`<T extends Node<"f32">>`) lowers exactly like `Node<"f32">`. An array of
+handles is an ordinary array: in `lines[c][i]`, `lines[c]` is plain array
+indexing and the `[i]` on the buffer it returns is the sugar. — [cite: packages/lang/src/classify.ts :: `function brandOf(`]
 
 ### Bare-state read (`packages/lang/src/passes/bareState.ts`)
 

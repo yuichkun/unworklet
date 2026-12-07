@@ -1,8 +1,11 @@
 /**
- * Type classification for the lowering passes. Every predicate reads the
- * `TypeChecker`'s `typeToString` of a node and matches the `@unworklet/core`
- * brand by prefix — the brands print as `Node<"f32">` / `State<"f32">` /
- * `Buffer<"u8">` / `Param` / `InputChannelView<"f32">` / `OutputChannelView<"f32">`.
+ * Type classification for the lowering passes. Every predicate resolves the
+ * `TypeChecker`'s type of a node to the `@unworklet/core` declaration it was
+ * instantiated from — `Node<T>` / `State<T>` / `Buffer<T>` / `Param` /
+ * `InputChannelView<T>` / `OutputChannelView<T>` — through type aliases and
+ * generic constraints, so a `type Sample = Node<"f32">` or a
+ * `<T extends Node<"f32">>` parameter is the same DSP value as a spelled-out
+ * `Node<"f32">`, while a container of one (`Buffer<"f32">[]`) is not.
  *
  * The hard part is that operator sugar is a TS error until lowered (`Node * 2`
  * types as `number`), so stock TS mis-types DSP-producing shapes as
@@ -63,10 +66,6 @@ const intrinsicNodeMethods = {
   lane: true,
 } satisfies Record<Exclude<NodeValueMethod, "pipe">, true>;
 
-export function typeString(checker: ts.TypeChecker, node: ts.Node): string {
-  return checker.typeToString(checker.getTypeAtLocation(node));
-}
-
 export type ValueClass =
   | "node"
   | "state"
@@ -75,6 +74,61 @@ export type ValueClass =
   | "inputChannel"
   | "outputChannel"
   | "other";
+
+type Brand = Exclude<ValueClass, "other">;
+
+/** The core declarations a DSP value is an instance of, by declared name. */
+const brandDeclarations: Readonly<Record<string, { brand: Brand; generic: boolean }>> = {
+  Node: { brand: "node", generic: true },
+  State: { brand: "state", generic: true },
+  Buffer: { brand: "buffer", generic: true },
+  Param: { brand: "param", generic: false },
+  InputChannelView: { brand: "inputChannel", generic: true },
+  OutputChannelView: { brand: "outputChannel", generic: true },
+};
+
+/**
+ * The DSP brand of `type`, or `undefined` for anything else.
+ *
+ * A type is matched by the declaration it was instantiated from — the
+ * `interface Node<T>` / `interface Buffer<T>`, or the `type State<T> = { … }`
+ * literal — never by how TypeScript prints it: an alias prints its own name and
+ * a type parameter prints `T`, while an array of buffers prints `Buffer<"f32">[]`.
+ * The arity check (generic vs. not) keeps an unrelated global such as the DOM's
+ * non-generic `Node` interface out.
+ *
+ * A type parameter is classified by its constraint. A union containing a Node
+ * (e.g. a `cond ? nodeBranch : stateBranch` select result types as
+ * `Node<T> | State<T>`) is a Node value; otherwise a union is a brand when every
+ * non-nullish member shares it (`State<"f32"> | undefined` is still a state).
+ */
+function brandOf(checker: ts.TypeChecker, type: ts.Type): Brand | undefined {
+  if ((type.flags & ts.TypeFlags.TypeParameter) !== 0) {
+    const constraint = checker.getBaseConstraintOfType(type);
+    return constraint === undefined || constraint === type
+      ? undefined
+      : brandOf(checker, constraint);
+  }
+  if (type.isUnion()) {
+    const brands = type.types
+      .filter((member) => (member.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) === 0)
+      .map((member) => brandOf(checker, member));
+    if (brands.includes("node")) return "node";
+    const [first] = brands;
+    return brands.every((brand) => brand === first) ? first : undefined;
+  }
+  const declaration = type.getSymbol()?.declarations?.[0];
+  if (declaration === undefined) return undefined;
+  const named = ts.isTypeLiteralNode(declaration) ? declaration.parent : declaration;
+  if (!ts.isInterfaceDeclaration(named) && !ts.isTypeAliasDeclaration(named)) return undefined;
+  const entry = Object.hasOwn(brandDeclarations, named.name.text)
+    ? brandDeclarations[named.name.text]!
+    : undefined;
+  if (entry === undefined || (named.typeParameters !== undefined) !== entry.generic) {
+    return undefined;
+  }
+  return entry.brand;
+}
 
 /** Recursion guard for the structural fallbacks (bound locals / sugar-bodied calls). */
 const inFlight = new Set<ts.Node>();
@@ -104,18 +158,12 @@ export function classify(checker: ts.TypeChecker, node: ts.Node): ValueClass {
 }
 
 function computeClassify(checker: ts.TypeChecker, node: ts.Node): ValueClass {
-  const s = typeString(checker, node);
-  // A union containing `Node<...>` (e.g. a `cond ? nodeBranch : stateBranch`
-  // select result types as `Node<T> | State<T>`) is a Node value — check before
-  // State so the (unspecified) union member print order can't flip it.
-  if (s.startsWith("Node<") || (s.includes(" | ") && s.includes("Node<"))) return "node";
+  const brand = brandOf(checker, checker.getTypeAtLocation(node));
+  if (brand === "node") return "node";
   // A printed `State<T>` is trustworthy unless TypeScript read it off the
   // OPERANDS of an expression the sugar replaces — see {@link typedFromOperands}.
-  if (s.startsWith("State<")) return typedFromOperands(checker, node) ? "node" : "state";
-  if (s.startsWith("Buffer<")) return "buffer";
-  if (s === "Param") return "param";
-  if (s.startsWith("InputChannelView<")) return "inputChannel";
-  if (s.startsWith("OutputChannelView<")) return "outputChannel";
+  if (brand === "state") return typedFromOperands(checker, node) ? "node" : "state";
+  if (brand !== undefined) return brand;
   // Fallback: a `const x = <sugar expr>` is mis-typed `number` / `any`, so a
   // binding whose initializer is itself a DSP expression is a DSP value.
   if (ts.isIdentifier(node) && isDspBoundLocal(checker, node)) return "node";
