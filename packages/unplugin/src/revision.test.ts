@@ -23,6 +23,7 @@ async function fixture() {
   const virtual = { id: `\0unworklet:${source}` };
   const raw = { id: source };
   const server = {
+    config: { server: { fs: { strict: false } } },
     middlewares: { use: () => {} },
     ssrLoadModule: async () => current,
     moduleGraph: {

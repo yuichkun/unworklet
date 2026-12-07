@@ -66,6 +66,20 @@ const resolveContext = {
   }),
 };
 
+// A dev server evaluates only a source a `?worklet` import resolved; register
+// the processor the way that import would before calling `load`.
+const registerWorkletSource = async (
+  plugin: ReturnType<typeof unworklet>,
+  virtualId: string,
+): Promise<void> => {
+  await (plugin.resolveId as unknown as ResolveIdFn).call(
+    resolveContext,
+    `${virtualId.slice(VIRTUAL_ID_PREFIX.length)}?worklet`,
+    undefined,
+    { isEntry: false },
+  );
+};
+
 const callResolveId = async (source: string, importer: string | undefined): Promise<unknown> => {
   const hook = unworklet().resolveId;
   if (typeof hook !== "function") {
@@ -812,6 +826,8 @@ type ResponseStub = {
 };
 
 type ServerStub = {
+  // Vite's `server.fs` rules; the stubs do not restrict file access.
+  config: { server: { fs: { strict: boolean } } };
   middlewares: { use: (fn: MiddlewareFn) => void };
   ssrLoadModule: (url: string) => Promise<Record<string, unknown>>;
   moduleGraph: {
@@ -823,6 +839,7 @@ type ServerStub = {
 const makeServerStub = (): ServerStub => {
   const registered: MiddlewareFn[] = [];
   return {
+    config: { server: { fs: { strict: false } } },
     middlewares: {
       use: (fn) => {
         registered.push(fn);
@@ -979,6 +996,7 @@ const callLoadInServeModeWithMockGraph = async (
     importedModules: new Set<Node>(depNodes),
   };
   const server: ServerStub = {
+    config: { server: { fs: { strict: false } } },
     middlewares: { use: () => {} },
     ssrLoadModule: async (url) => (await import(url)) as Record<string, unknown>,
     moduleGraph: {
@@ -992,6 +1010,7 @@ const callLoadInServeModeWithMockGraph = async (
     __registered: [],
   };
   configureServerHook.call(null, server);
+  await registerWorkletSource(plugin, id);
   const loadHook = plugin.load as unknown as LoadFn | undefined;
   if (!loadHook) throw new Error("load missing");
   const ctx = makeMockEmitContext();
@@ -1043,6 +1062,7 @@ test("dev HMR: editing a subgraph .uwk.ts invalidates the processors that import
   const procVirtual = { id: `${VIRTUAL_ID_PREFIX}${proc}` };
   const invalidated: unknown[] = [];
   const server = {
+    config: { server: { fs: { strict: false } } },
     middlewares: { use: () => {} },
     ssrLoadModule: async () => {
       throw new Error("skip compile in this unit test");
@@ -1170,6 +1190,7 @@ test("dev mode transitive watch keys off `getModulesByFile`, not `getModuleById`
   const configureServerHook = plugin.configureServer as unknown as ConfigureServerFn | undefined;
   if (!configureServerHook) throw new Error("configureServer missing");
   const server = {
+    config: { server: { fs: { strict: false } } },
     middlewares: { use: () => {} },
     ssrLoadModule: async (url: string) => (await import(url)) as Record<string, unknown>,
     moduleGraph: {
@@ -1187,6 +1208,7 @@ test("dev mode transitive watch keys off `getModulesByFile`, not `getModuleById`
     __registered: [] as MiddlewareFn[],
   } as unknown as ServerStub;
   configureServerHook.call(null, server);
+  await registerWorkletSource(plugin, `${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`);
   const loadHook = plugin.load as unknown as LoadFn | undefined;
   if (!loadHook) throw new Error("load missing");
   const ctx = makeMockEmitContext();
@@ -1223,6 +1245,7 @@ const callLoadInServeModeWithCustomGraph = async (
   if (!configureServerHook) throw new Error("configureServer missing");
   const { rootNode } = build(FIXTURE_GAIN_PATH);
   const server: ServerStub = {
+    config: { server: { fs: { strict: false } } },
     middlewares: { use: () => {} },
     ssrLoadModule: async (url) => (await import(url)) as Record<string, unknown>,
     moduleGraph: {
@@ -1234,6 +1257,7 @@ const callLoadInServeModeWithCustomGraph = async (
     __registered: [],
   };
   configureServerHook.call(null, server);
+  await registerWorkletSource(plugin, id);
   const loadHook = plugin.load as unknown as LoadFn | undefined;
   if (!loadHook) throw new Error("load missing");
   const ctx = makeMockEmitContext();

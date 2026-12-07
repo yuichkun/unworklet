@@ -43,7 +43,7 @@ import {
 } from "@unworklet/lang";
 import { createUnplugin, type UnpluginOptions } from "unplugin";
 import type { InlineConfig, Plugin } from "vite";
-import { createServer, version as viteVersion } from "vite-plus";
+import { createServer, isFileLoadingAllowed, version as viteVersion } from "vite-plus";
 
 import { workletsDts } from "@unworklet/lang";
 
@@ -822,6 +822,10 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
   // `load` and the middleware = transitive helper-module edits flow through
   // Vite's module graph instead of Node's static ESM cache.
   let viteDevServer: ViteDevServerLike | null = null;
+  // The dev server's `server.fs` rules (allow / deny / strict), captured with it.
+  // `ssrLoadModule` does not apply them, so a `?worklet` id taken from a request
+  // URL must pass them before the plugin evaluates its file.
+  let devServerMayLoad: ((file: string) => boolean) | undefined;
   let activeSources = new Set<string>();
   let witnessRefresh = Promise.resolve();
   let refreshDevWitness: ((file?: string) => Promise<void>) | undefined;
@@ -998,6 +1002,7 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
     },
     configureServer(server) {
       viteDevServer = server as unknown as ViteDevServerLike;
+      devServerMayLoad = (file) => isFileLoadingAllowed(server.config, file);
       witnessRefresh = Promise.resolve();
       refreshDevWitness = (file) => {
         if (witnessClosing) return witnessRefresh;
@@ -1212,6 +1217,11 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
         importer,
       );
       if (!resolved) return undefined;
+      // A request URL arrives with no importer or Vite's default `<root>/index.html`;
+      // it gets the file access Vite gives any request. An import written in an
+      // app module keeps resolving wherever it points.
+      const fromRequest = !importer || importer.endsWith(".html");
+      if (fromRequest && devServerMayLoad && !devServerMayLoad(resolved)) return undefined;
       allowedSources.add(resolved);
       return `${VIRTUAL_ID_PREFIX}${resolved}`;
     },
@@ -1817,6 +1827,9 @@ ensureClient();
 
       if (!id.startsWith(VIRTUAL_ID_PREFIX)) return undefined;
       const sourcePath = id.slice(VIRTUAL_ID_PREFIX.length);
+      // A virtual id typed into a request (`/@id/__x00__unworklet:<path>`) skips
+      // resolveId; only a source resolveId accepted may be evaluated.
+      if (viteDevServer && !allowedSources.has(sourcePath)) return null;
       // Declare the virtual module's dependency on the source so vite invalidates
       // it when the file changes (= full-page reload picks up edits without
       // restarting the dev server).

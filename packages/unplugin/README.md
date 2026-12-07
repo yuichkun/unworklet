@@ -73,6 +73,9 @@ The path before `?worklet` resolves like any other Vite import — relative,
 project-root-relative (`/src/processor.ts?worklet`), an alias, or a package
 file. A production build evaluates a `.processor.ts` module with the build's
 `mode`, env, `define` and `resolve.alias`.
+In dev, a `?worklet` URL that the browser requests directly, rather than through
+an import in an app module, is evaluated only for a file Vite's `server.fs` rules
+would serve.
 
 The build compiles each processor for 48000 Hz and 128-sample render quanta and
 also emits its **compile worker** (`<name>.compile-worker-<hash>.js`). When the
