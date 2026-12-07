@@ -462,7 +462,10 @@ event<T>({ to:   "main"; name; capacity?: Capacity; payloadCapacity?: number }) 
   payload, rounded to its element alignment; the default is 65,536 bytes.
   With default `capacity: 256`, this reserves 16 MiB of WASM content per typed
   ring. Shared transport buffers, main-thread snapshots, and bounded input
-  staging use additional memory. Set `payloadCapacity` to the largest payload
+  staging use additional memory. The reservation costs memory, not per-quantum
+  work: shared publication copies only the slots emitted since the last
+  publication and their content chunks, so a ring that does not emit adds no
+  copying. Set `payloadCapacity` to the largest payload
   you need, such as 512 bytes for 128 float samples. `capacity` controls queued
   message count independently of payload length; variable-length payloads do
   not share storage while retained. Payloads larger than their per-message
@@ -893,6 +896,13 @@ an initial or recycled transfer buffer retries retained output immediately,
 without requiring another render quantum or advancing DSP. Shutdown disables
 these retries. A full WASM ring follows its
 drop-oldest policy and reports overflow through the ring's diagnostics.
+
+On both transports, an outbound event or MIDI output delivers only what is
+emitted while it has at least one handler. Emits while it has none (before the
+first `on` / `onEvent`, or after the last unsubscribe) are dropped at the end
+of their render quantum and never reach a handler registered later, so the ring
+does not fill up while nobody listens.
+[cite: packages/core/src/worklet.ts :: `if (Atomics.load(access, subscribedIndex) === 0) wasmH[1] = wasmH[0]!;`]
 
 For shared inbound events and MIDI, `emit` / `send` copies caller data
 synchronously into bounded main-thread staging. Publication retries if the

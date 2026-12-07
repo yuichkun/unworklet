@@ -12,7 +12,9 @@ for (const kind of ["midi", "event"] as const) {
       globalThis.AudioWorkletNode = class extends NativeNode {
         constructor(context: BaseAudioContext, name: string, options?: AudioWorkletNodeOptions) {
           super(context, name, options);
-          access = new Int32Array(options!.processorOptions.egressAccessBuffer);
+          const words: SharedArrayBuffer = options!.processorOptions.egressAccessBuffer;
+          // The ownership words only; the second half records subscriptions.
+          access = new Int32Array(words, 0, words.byteLength / 8);
         }
       };
       const ctx = new OfflineAudioContext(1, stopped === "closed" ? 128 : 256, 48000);

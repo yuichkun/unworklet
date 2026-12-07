@@ -238,7 +238,9 @@ test("conformance: the event out-ring publish matches the model's safe op-order"
     total += 12 + r.capacity * r.slotSize;
   }
   const sab = new ArrayBuffer(total);
-  const egressAccessBuffer = new SharedArrayBuffer(eventRings.length * 4);
+  const egressAccessBuffer = new SharedArrayBuffer(eventRings.length * 2 * 4);
+  // main has a subscriber on the ring (the word after the per-ring access words)
+  new Int32Array(egressAccessBuffer)[eventRings.length] = 1;
   const self = makeMockSelf();
   proc.worklet.initialize(self, {
     processorOptions: {
@@ -283,7 +285,9 @@ test("conformance: a drop-oldest quantum commits the advanced tail via atomic mo
   const eventRings = proc.worklet.eventRings;
   const ringTotalBytes = 12 + eventRings[0]!.capacity * eventRings[0]!.slotSize;
   const sab = new ArrayBuffer(ringTotalBytes);
-  const egressAccessBuffer = new SharedArrayBuffer(eventRings.length * 4);
+  const egressAccessBuffer = new SharedArrayBuffer(eventRings.length * 2 * 4);
+  // main has a subscriber on the ring (the word after the per-ring access words)
+  new Int32Array(egressAccessBuffer)[eventRings.length] = 1;
   const self = makeMockSelf();
   proc.worklet.initialize(self, {
     processorOptions: {
@@ -339,7 +343,10 @@ test("conformance: the MIDI out-ring publish matches the model's safe op-order",
     total += 12 + r.capacity * 8;
   }
   const sab = new ArrayBuffer(total);
-  const egressAccessBuffer = new SharedArrayBuffer(midiRings.length * 4);
+  const egressAccessBuffer = new SharedArrayBuffer(midiRings.length * 2 * 4);
+  new Int32Array(egressAccessBuffer)[
+    midiRings.length + midiRings.findIndex((r) => r.direction === "out")
+  ] = 1;
   const self = makeMockSelf();
   thru.worklet.initialize(self, {
     processorOptions: {
@@ -467,7 +474,7 @@ test("conformance: the MIDI in-ring mirror matches the model's safe op-order", a
       ingressAccessBuffer,
       midiRings,
       midiRingsBuffer: sab,
-      egressAccessBuffer: new SharedArrayBuffer(midiRings.length * 4),
+      egressAccessBuffer: new SharedArrayBuffer(midiRings.length * 2 * 4),
       midiRingSabOffsets: offsets,
       sysexContentSabOffsets: midiRings.map(() => 0),
     },

@@ -512,6 +512,80 @@ const sequenceSurface = (session: LoopbackSession) =>
     >
   ).tick!;
 
+for (const transport of ["sab", "postMessage"] as const) {
+  test(`events emitted while a ring has no subscriber are dropped (${transport})`, async () => {
+    const session = await bootLoopback(makeSequenceProcessor(), {
+      crossOriginIsolated: transport === "sab",
+    });
+    const surface = sequenceSurface(session);
+    const received: SequenceEvent[] = [];
+    const subscribe = () => surface.on((value) => received.push(value));
+    try {
+      for (let q = 0; q < 20; q++) session.runQuantum();
+      session.harness.pumpRaf();
+      const unsubscribe = subscribe();
+      session.harness.pumpRaf();
+      expect(received).toEqual([]);
+      expect(surface.diagnostics.overflowCount()).toBe(0);
+      session.runQuantum();
+      session.harness.pumpRaf();
+      expect(received.map(({ n, data }) => [n, Array.from(data)])).toEqual([
+        [20, [20, 120, 220, 320]],
+      ]);
+      unsubscribe();
+      for (let q = 0; q < 5; q++) session.runQuantum();
+      session.harness.pumpRaf();
+      subscribe();
+      session.harness.pumpRaf();
+      session.runQuantum();
+      session.harness.pumpRaf();
+      expect(received.map(({ n }) => n)).toEqual([20, 26]);
+      expect(surface.diagnostics.overflowCount()).toBe(0);
+    } finally {
+      session.node.dispose();
+      session.harness.cleanup();
+    }
+  });
+
+  test(`MIDI emitted while an output has no handler is dropped (${transport})`, async () => {
+    const session = await bootLoopback(
+      makeMidiTickProcessor() as unknown as CompiledProcessor<unknown>,
+      { crossOriginIsolated: transport === "sab" },
+    );
+    const midi = session.node.midi as Record<
+      string,
+      {
+        onEvent: (type: "noteOn" | "noteOff", h: (e: MidiEvent) => void) => () => void;
+        diagnostics: { overflowCount(): number };
+      }
+    >;
+    const received: MidiEvent[] = [];
+    try {
+      for (let q = 0; q < 20; q++) session.runQuantum();
+      session.harness.pumpRaf();
+      const offNoteOn = midi.mo!.onEvent("noteOn", (e) => received.push(e));
+      const offNoteOff = midi.mo!.onEvent("noteOff", (e) => received.push(e));
+      session.harness.pumpRaf();
+      expect(received).toEqual([]);
+      // Another type still listens, so the output stays subscribed.
+      offNoteOff();
+      session.runQuantum();
+      session.harness.pumpRaf();
+      expect(received).toHaveLength(1);
+      offNoteOn();
+      for (let q = 0; q < 5; q++) session.runQuantum();
+      session.harness.pumpRaf();
+      midi.mo!.onEvent("noteOn", (e) => received.push(e));
+      session.harness.pumpRaf();
+      expect(received).toHaveLength(1);
+      expect(midi.mo!.diagnostics.overflowCount()).toBe(0);
+    } finally {
+      session.node.dispose();
+      session.harness.cleanup();
+    }
+  });
+}
+
 for (const boundary of ["slots", "content"] as const) {
   test(`SAB snapshot: drain during ${boundary} publication never delivers an overwritten slot`, async () => {
     const session = await bootLoopback(makeSequenceProcessor(), { crossOriginIsolated: true });
