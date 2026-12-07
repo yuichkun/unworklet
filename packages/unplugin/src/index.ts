@@ -87,7 +87,11 @@ export type DevAudioGraph = { nodes: DevGraphNode[]; edges: DevGraphEdge[] };
 
 /** Element type of a slot's storage. */
 export type DevSlotType = "f32" | "f64" | "i32" | "i64" | "bool" | "u8";
-/** One scalar slot's live value (i64 is sent as a decimal string — JSON-safe). */
+/**
+ * One scalar slot's live value. JSON cannot carry every value, so i64 is sent
+ * as a decimal string and a non-finite float as `"NaN"`, `"Infinity"` or
+ * `"-Infinity"`.
+ */
 export type DevStateScalar = {
   name: string;
   kind: "state" | "param";
@@ -104,6 +108,10 @@ export type DevStateBuffer = {
   type: DevSlotType;
   length: number;
   data: number[];
+  /**
+   * Exact text of every element when `data` cannot carry it over JSON: decimal
+   * i64 elements, and float buffers holding NaN or ±Infinity.
+   */
   exactData?: string[];
   downsampled: boolean;
 };
@@ -1375,10 +1383,10 @@ const ensureAnalysers = (awn, outputs) => {
   if (map) return map;
   map = new Map();
   const actx = awn.context;
+  // Public outputs only: a portless processor's silent native output is not a port.
   const names = Object.keys(outputs || {});
-  const count = awn.numberOfOutputs || 0;
-  for (let i = 0; i < count; i++) {
-    const name = names[i] || ("out" + i);
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
     try {
       const analyser = actx.createAnalyser();
       analyser.fftSize = 1024;
