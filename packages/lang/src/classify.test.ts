@@ -53,6 +53,10 @@ test.each([
   ['declare const x: Node<"f32"> | State<"f32">;', "x", "node"],
   ['declare const x: State<"f32"> | undefined;', "x", "state"],
   ['declare const x: State<"f32"> | Buffer<"f32">;', "x", "other"],
+  // Intersections: the DSP member decides; conflicting brands do not.
+  ['declare const x: Node<"f32"> & { readonly tag?: never };', "x", "node"],
+  ['type S = State<"f32"> & { readonly tag?: never }; declare const x: S;', "x", "state"],
+  ['declare const x: State<"f32"> & Buffer<"f32">;', "x", "other"],
   // Look-alikes and plain values stay `other`.
   ["declare function f<T>(x: T): T;", "f(1)", "other"],
   ["declare function g<T>(x: T): void; declare const t: unknown;", "t", "other"],
@@ -71,4 +75,29 @@ test("classifies a bare type parameter by its constraint, and an unconstrained o
   const [x, y] = fn.parameters.map((p) => p.name);
   expect(classify(checker, x!)).toBe("node");
   expect(classify(checker, y!)).toBe("other");
+});
+
+test.each([
+  ["==", "then"],
+  ["===", "then"],
+  ["!=", "else"],
+] as const)(
+  "classifies an identifier narrowed to never by a %s comparison by its declared type (#259)",
+  (op, branch) => {
+    const source = `declare const note: Node<"i32">; declare const held: State<"i32">;
+if (note ${op} held) { held; note; } else { held; note; }`;
+    const { checker, sourceFile } = buildProgram(source);
+    const ifStatement = sourceFile.statements.at(-1) as ts.IfStatement;
+    const block = (
+      branch === "then" ? ifStatement.thenStatement : ifStatement.elseStatement
+    ) as ts.Block;
+    const [held, note] = block.statements.map((s) => (s as ts.ExpressionStatement).expression);
+    expect(checker.typeToString(checker.getTypeAtLocation(held!))).toBe("never");
+    expect(classify(checker, held!)).toBe("state");
+    expect(classify(checker, note!)).toBe("node");
+  },
+);
+
+test("keeps a value declared never as other", () => {
+  expect(classifyResult("declare const x: never;\nconst result = x;")).toBe("other");
 });

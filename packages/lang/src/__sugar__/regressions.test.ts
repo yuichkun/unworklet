@@ -310,6 +310,7 @@ test.each([
     `type Sample = Node<"f32">;`,
     `<T extends Sample>(x: T) => x * 2`,
   ],
+  ["an intersection with Node", "", `(x: Node<"f32"> & { readonly tag?: never }) => x * 2`],
 ])("REGRESSION #188: an operator over %s lowers as DSP", async (_name, alias, helper) => {
   const isState = alias.includes("State");
   const source = `import type { Node, State } from "@unworklet/core";
@@ -412,4 +413,41 @@ process(() => forSample((i) => (out.ch(0)[i] = input.ch(0)[i])));
 `);
   expect(lowered).toContain("out.ch(0).at(i).write(input.ch(0).at(i))");
   expect(lowered).not.toContain("=> (s.write");
+});
+
+// ─── A state narrowed to never by an `==` condition stays a state (#259) ────
+const midi = (decls: string, body: string): string => `
+const out = audioOutput({ channels: 1, name: "main" });
+const keys = event.midi({ from: "main", name: "keys" });
+${decls}
+process(() => {
+  keys.onEvent("noteOn", ({ note }) => { ${body} });
+  forSample((i) => { out.ch(0)[i] = 0; });
+});
+`;
+
+test.each([
+  [
+    "a write to the compared state",
+    `if (note == held) held.write(-1);`,
+    `if (eq(note, held)) held.write(-1);`,
+  ],
+  [
+    "a strict comparison",
+    `if (note === held) held.write(-1);`,
+    `if (eq(note, held)) held.write(-1);`,
+  ],
+  [
+    "a read of the compared state",
+    `if (note == held) repeated.write(held);`,
+    `if (eq(note, held)) repeated.write(held);`,
+  ],
+  [
+    "the else branch of !=",
+    `if (note != held) repeated.write(0); else repeated.write(held);`,
+    `if (not(eq(note, held))) repeated.write(0); else repeated.write(held);`,
+  ],
+])("REGRESSION #259: an if comparing a state with == lowers %s", async (_n, sugar, explicit) => {
+  const decls = `const held = state.i32(-1).named("held"); const repeated = state.i32(-1).named("repeated");`;
+  await expectSameLowering(midi(decls, sugar), midi(decls, explicit));
 });

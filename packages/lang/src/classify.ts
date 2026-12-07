@@ -117,6 +117,13 @@ function brandOf(checker: ts.TypeChecker, type: ts.Type): Brand | undefined {
     const [first] = brands;
     return brands.every((brand) => brand === first) ? first : undefined;
   }
+  if (type.isIntersection()) {
+    // `Node<"f32"> & { tag?: never }` has no declaration of its own: the one DSP
+    // member decides, and members of conflicting brands are not a DSP value.
+    const brands = new Set(type.types.map((member) => brandOf(checker, member)));
+    brands.delete(undefined);
+    return brands.size === 1 ? [...brands][0] : undefined;
+  }
   const declaration = type.getSymbol()?.declarations?.[0];
   if (declaration === undefined) return undefined;
   const named = ts.isTypeLiteralNode(declaration) ? declaration.parent : declaration;
@@ -158,7 +165,7 @@ export function classify(checker: ts.TypeChecker, node: ts.Node): ValueClass {
 }
 
 function computeClassify(checker: ts.TypeChecker, node: ts.Node): ValueClass {
-  const brand = brandOf(checker, checker.getTypeAtLocation(node));
+  const brand = brandOf(checker, typeAtLocation(checker, node));
   if (brand === "node") return "node";
   // A printed `State<T>` is trustworthy unless TypeScript read it off the
   // OPERANDS of an expression the sugar replaces — see {@link typedFromOperands}.
@@ -170,6 +177,22 @@ function computeClassify(checker: ts.TypeChecker, node: ts.Node): ValueClass {
   const origin = containerValueOrigin(checker, node);
   if (origin !== undefined && isLoweredNodeValue(checker, origin)) return "node";
   return "other";
+}
+
+/**
+ * The type of `node`, undoing a narrowing to `never`.
+ *
+ * TypeScript narrows both sides of `a == b` to the types they could be equal
+ * as, and `Node<T>` / `State<T>` share none — so inside `if (note == held)` the
+ * `held` reference types as `never`, though the sugar compares with `eq(…)` and
+ * `held` is still the state there. An identifier narrowed to `never` is
+ * classified by the type its symbol was declared with instead.
+ */
+function typeAtLocation(checker: ts.TypeChecker, node: ts.Node): ts.Type {
+  const type = checker.getTypeAtLocation(node);
+  if ((type.flags & ts.TypeFlags.Never) === 0 || !ts.isIdentifier(node)) return type;
+  const symbol = checker.getSymbolAtLocation(node);
+  return symbol === undefined ? type : checker.getTypeOfSymbol(symbol);
 }
 
 /**
