@@ -12,7 +12,7 @@ import { expect, test } from "vite-plus/test";
 
 import "../../dsl/primitives.ts"; // side-effect: register `Node<T>` method forms
 import { audioOutput, event, state } from "../../dsl/declarations.ts";
-import { f32, i32 } from "../../dsl/constructors.ts";
+import { bool, f32, i32 } from "../../dsl/constructors.ts";
 import { forSample } from "../../dsl/loop.ts";
 import { compile } from "../../compile/index.ts";
 import { defineProcessor } from "../../processor.ts";
@@ -257,4 +257,52 @@ test("event emit: subsequent site adding an unsealed typed-array field is reject
       };
     }),
   ).toThrow(/typed-array field|field set/i);
+});
+
+// A `boolean` inbound field seals to the bool wire at its first boolean use, but
+// earlier numeric uses (`f32(on)`, `bool(on)`, forwarding) already captured it as
+// f32. Every combination must still produce a module WebAssembly accepts.
+type BoolFieldUse = "numeric" | "convert" | "forward" | "gate";
+const boolFieldUses = (handlers: BoolFieldUse[][]) =>
+  defineProcessor(() => {
+    const out = audioOutput({ channels: 1, name: "main" });
+    const cmd = event<{ on: boolean }>({ from: "main", name: "cmd" });
+    const echo = event<{ on: boolean }>({ to: "main", name: "echo" });
+    const level = state.f32(0);
+    const gate = state.bool(false);
+    return {
+      process: () => {
+        for (const uses of handlers) {
+          cmd.onReceive(({ on }) => {
+            for (const use of uses) {
+              if (use === "numeric") level.write(f32(on));
+              if (use === "convert") echo.emitIf(bool(true), { on: bool(on) });
+              if (use === "forward") echo.emitIf(bool(true), { on });
+              if (use === "gate") gate.write(on);
+            }
+          });
+        }
+        forSample((i) =>
+          out
+            .ch(0)
+            .at(i)
+            .write(level.read().add(f32(gate.read()))),
+        );
+      },
+    };
+  });
+
+test.each<[string, BoolFieldUse[][]]>([
+  ["numeric then gate", [["numeric", "gate"]]],
+  ["gate then numeric", [["gate", "numeric"]]],
+  ["bool() forward then gate", [["convert", "gate"]]],
+  ["raw forward then gate", [["forward", "gate"]]],
+  ["gate then raw forward", [["gate", "forward"]]],
+  ["gate and numeric in separate handlers", [["gate"], ["numeric"]]],
+  ["numeric and gate in separate handlers", [["numeric"], ["gate"]]],
+  ["gate and raw forward in separate handlers", [["gate"], ["forward"]]],
+  ["gate in two handlers", [["gate"], ["gate"]]],
+])("a boolean inbound field used as %s compiles to a valid module", async (_label, handlers) => {
+  const { wasm } = await compile(boolFieldUses(handlers));
+  expect(WebAssembly.validate(wasm.buffer as ArrayBuffer)).toBe(true);
 });

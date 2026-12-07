@@ -449,6 +449,72 @@ test("`renderOffline` delivers a boolean-valued message field (true then false)"
   expect(ch[QUANTUM]).toBe(0); // quantum 1: on=false
 });
 
+test("`renderOffline` delivers a boolean field used both as a gate and as a number", async () => {
+  const proc = defineProcessor(() => {
+    const out = audioOutput({ channels: 1, name: "main" });
+    const cmd = event<{ on: boolean }>({ from: "main", name: "cmd" });
+    const echo = event<{ on: boolean }>({ to: "main", name: "echo" });
+    const level = state.f32(0);
+    const gate = state.bool(false);
+    return {
+      process: () => {
+        cmd.onReceive(({ on }) => {
+          level.write(f32(on));
+          echo.emitIf(bool(true), { on: bool(on) });
+          gate.write(on);
+        });
+        forSample((i) =>
+          out
+            .ch(0)
+            .at(i)
+            .write(level.read().add(f32(gate.read()))),
+        );
+      },
+    };
+  });
+  const result = await renderOffline(proc, {
+    sampleRate: 48000,
+    duration: (2 * QUANTUM) / 48000,
+    messages: [
+      { name: "cmd", payload: { on: true }, atQuantum: 0 },
+      { name: "cmd", payload: { on: false }, atQuantum: 1 },
+    ],
+  });
+  const ch = result.outputs.main![0]!;
+  expect([ch[0], ch[QUANTUM]]).toEqual([2, 0]);
+  expect(result.events.map((e) => (e.payload as { on: boolean }).on)).toEqual([true, false]);
+});
+
+const bumpCount = (readOutside: boolean) =>
+  defineProcessor(() => {
+    const out = audioOutput({ channels: 1, name: "main" });
+    const bump = event<void>({ from: "main", name: "bump" });
+    const count = state.f32(10);
+    return {
+      process: () => {
+        const current = count.read();
+        bump.onReceive(() => count.write((readOutside ? current : count.read()).add(1)));
+        forSample((i) => out.ch(0).at(i).write(count.read()));
+      },
+    };
+  });
+
+test("`renderOffline` rejects a handler that uses a value read before it in process", async () => {
+  await expect(
+    renderOffline(bumpCount(true), { sampleRate: 48000, duration: QUANTUM / 48000 }),
+  ).rejects.toThrow(/handler-outer-read/);
+});
+
+test("`renderOffline` runs a handler that reads state in its own body against the block's value", async () => {
+  const result = await renderOffline(bumpCount(false), {
+    sampleRate: 48000,
+    duration: (2 * QUANTUM) / 48000,
+    messages: [{ name: "bump", payload: undefined, atQuantum: 1 }],
+  });
+  const ch = result.outputs.main![0]!;
+  expect([ch[0], ch[QUANTUM]]).toEqual([10, 11]);
+});
+
 test("`renderOffline` throws on a message whose name has no matching declaration", async () => {
   await expect(
     renderOffline(messageMul, {

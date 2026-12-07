@@ -1845,7 +1845,10 @@ function emitExpressionInScope(
         return mod.f32.load(0, BYTES_PER_I32, ptr);
       }
       if (field.wireType === "i32" || field.wireType === "bool") {
-        return mod.i32.load(0, BYTES_PER_I32, ptr);
+        const word = mod.i32.load(0, BYTES_PER_I32, ptr);
+        // A read captured as f32 before its field sealed to bool (`f32(on)`,
+        // `bool(on)`, a forward) was built against an f32 value.
+        return node.wireType === "f32" ? mod.f32.convert_s.i32(word) : word;
       }
       /* v8 ignore next 3 — inbound scalar fields seal to f32 / i32 / bool =
          unreachable defensive guard */
