@@ -59,12 +59,35 @@ const makeMockEmitContext = (): MockEmitContext => {
   return ctx;
 };
 
-const callResolveId = (source: string, importer: string | undefined): unknown => {
+// Stands in for the bundler resolver for files these tests name directly.
+const resolveContext = {
+  resolve: async (id: string, importer?: string) => ({
+    id: importer ? path.resolve(path.dirname(importer), id) : id,
+  }),
+};
+
+// A dev server evaluates only a source a `?worklet` import resolved; register
+// the processor the way that import would before calling `load`.
+const registerWorkletSource = async (
+  plugin: ReturnType<typeof unworklet>,
+  virtualId: string,
+): Promise<void> => {
+  await (plugin.resolveId as unknown as ResolveIdFn).call(
+    resolveContext,
+    `${virtualId.slice(VIRTUAL_ID_PREFIX.length)}?worklet`,
+    undefined,
+    { isEntry: false },
+  );
+};
+
+const callResolveId = async (source: string, importer: string | undefined): Promise<unknown> => {
   const hook = unworklet().resolveId;
   if (typeof hook !== "function") {
     throw new Error("resolveId hook is not a function — expected plain function form");
   }
-  return (hook as unknown as ResolveIdFn).call(null, source, importer, { isEntry: false });
+  return await (hook as unknown as ResolveIdFn).call(resolveContext, source, importer, {
+    isEntry: false,
+  });
 };
 
 const callLoadWithMockContext = async (
@@ -199,33 +222,64 @@ test("`unworkletPlugin` is the same reference as the default export", () => {
 // 5-C = ?worklet resolveId
 // ─────────────────────────────────────────────────────────────────────────
 
-test("resolveId returns undefined for sources without a `?worklet` query", () => {
-  expect(callResolveId("./foo.processor.ts", "/parent/main.ts")).toBeUndefined();
-  expect(callResolveId("./foo.ts?other=1", "/parent/main.ts")).toBeUndefined();
-  expect(callResolveId("react", undefined)).toBeUndefined();
+test("resolveId returns undefined for sources without a `?worklet` query", async () => {
+  expect(await callResolveId("./foo.processor.ts", "/parent/main.ts")).toBeUndefined();
+  expect(await callResolveId("./foo.ts?other=1", "/parent/main.ts")).toBeUndefined();
+  expect(await callResolveId("react", undefined)).toBeUndefined();
 });
 
-test("resolveId encodes a relative `?worklet` source against the importer", () => {
-  const id = callResolveId("./foo.processor.ts?worklet", "/abs/parent/main.ts");
+test("resolveId encodes a relative `?worklet` source against the importer", async () => {
+  const id = await callResolveId("./foo.processor.ts?worklet", "/abs/parent/main.ts");
   expect(typeof id).toBe("string");
   expect((id as string).startsWith(VIRTUAL_ID_PREFIX)).toBe(true);
   expect(id as string).toContain("/abs/parent/foo.processor.ts");
 });
 
-test("resolveId preserves absolute `?worklet` source paths", () => {
-  const id = callResolveId("/abs/foo.processor.ts?worklet", undefined);
+test("resolveId preserves absolute `?worklet` source paths", async () => {
+  const id = await callResolveId("/abs/foo.processor.ts?worklet", undefined);
   expect((id as string).startsWith(VIRTUAL_ID_PREFIX)).toBe(true);
   expect(id as string).toContain("/abs/foo.processor.ts");
 });
 
-test("resolveId accepts `?worklet` mixed with other query params", () => {
-  const id = callResolveId("./foo.processor.ts?worklet&t=42", "/abs/parent/main.ts");
+test("resolveId accepts `?worklet` mixed with other query params", async () => {
+  const id = await callResolveId("./foo.processor.ts?worklet&t=42", "/abs/parent/main.ts");
   expect((id as string).startsWith(VIRTUAL_ID_PREFIX)).toBe(true);
   expect(id as string).toContain("/abs/parent/foo.processor.ts");
 });
 
-test("resolveId leaves a relative source unresolved when no importer is given", () => {
-  expect(callResolveId("./foo.processor.ts?worklet", undefined)).toBeUndefined();
+test("resolveId leaves a relative source unresolved when no importer is given", async () => {
+  expect(await callResolveId("./foo.processor.ts?worklet", undefined)).toBeUndefined();
+});
+
+test("resolveId names the file the bundler resolver finds for the specifier", async () => {
+  const resolve = vi.fn(async () => ({ id: "/root/node_modules/dsp-lib/tone.processor.mjs" }));
+  const hook = unworklet().resolveId as unknown as ResolveIdFn;
+  const id = await hook.call({ resolve }, "dsp-lib/tone.processor.mjs?worklet", "/root/main.ts", {
+    isEntry: false,
+  });
+  expect(id).toBe(`${VIRTUAL_ID_PREFIX}/root/node_modules/dsp-lib/tone.processor.mjs`);
+  expect(resolve).toHaveBeenCalledWith("dsp-lib/tone.processor.mjs", "/root/main.ts", {
+    skipSelf: true,
+  });
+});
+
+test("resolveId leaves a `?worklet` specifier the bundler cannot resolve to the bundler", async () => {
+  const hook = unworklet().resolveId as unknown as ResolveIdFn;
+  const id = await hook.call({ resolve: async () => null }, "./missing?worklet", "/root/main.ts", {
+    isEntry: false,
+  });
+  expect(id).toBeUndefined();
+});
+
+test("resolveId accepts only absolute ids when there is no importer", async () => {
+  const resolve = vi.fn();
+  const hook = unworklet().resolveId as unknown as ResolveIdFn;
+  expect(
+    await hook.call({ resolve }, "dsp-lib/tone.processor.mjs?worklet", undefined, {
+      isEntry: false,
+    }),
+  ).toBeUndefined();
+  expect(resolve).not.toHaveBeenCalled();
 });
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -430,10 +484,10 @@ test("the compile worker module serves the processor export the ?worklet load re
   expect(await load.call(ctx, `${workerId}?v=0123abcd`)).toBe(code);
 });
 
-test("resolveId keeps compile worker ids as they are", () => {
-  const resolveId = unworklet().resolveId as unknown as (source: string) => unknown;
+test("resolveId keeps compile worker ids as they are", async () => {
+  const resolveId = unworklet().resolveId as unknown as (source: string) => Promise<unknown>;
   const id = `\0unworklet-compile-worker:${FIXTURE_GAIN_PATH}`;
-  expect(resolveId(id)).toBe(id);
+  expect(await resolveId(id)).toBe(id);
 });
 
 test("two source files exporting the same identifier get distinct processorName suffixes", async () => {
@@ -629,14 +683,14 @@ test("load on a WORKLET_ENTRY_PREFIX id returns the worklet runtime template", a
   expect(js).not.toContain(FIXTURE_GAIN_PATH);
 });
 
-test("resolveId passes through WORKLET_ENTRY_PREFIX ids without modification", () => {
+test("resolveId passes through WORKLET_ENTRY_PREFIX ids without modification", async () => {
   const id = `\0unworklet-worklet:/abs/x.processor.ts`;
-  expect(callResolveId(id, undefined)).toBe(id);
+  expect(await callResolveId(id, undefined)).toBe(id);
 });
 
 test("the DevTools bridge resolves to the module that can be loaded by the injected page", async () => {
   const id = "\0unworklet-devbridge";
-  const resolved = callResolveId(id, undefined);
+  const resolved = await callResolveId(id, undefined);
   expect(resolved).toBe(id);
   const code = await callLoadNoContext(resolved as string);
   expect(typeof code).toBe("string");
@@ -772,6 +826,8 @@ type ResponseStub = {
 };
 
 type ServerStub = {
+  // Vite's `server.fs` rules; the stubs do not restrict file access.
+  config: { server: { fs: { strict: boolean } } };
   middlewares: { use: (fn: MiddlewareFn) => void };
   ssrLoadModule: (url: string) => Promise<Record<string, unknown>>;
   moduleGraph: {
@@ -783,6 +839,7 @@ type ServerStub = {
 const makeServerStub = (): ServerStub => {
   const registered: MiddlewareFn[] = [];
   return {
+    config: { server: { fs: { strict: false } } },
     middlewares: {
       use: (fn) => {
         registered.push(fn);
@@ -839,7 +896,7 @@ const primeAllowlist = async (
 ): Promise<void> => {
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
-  resolveHook.call(null, `${sourcePath}?worklet`, undefined, { isEntry: false });
+  await resolveHook.call(resolveContext, `${sourcePath}?worklet`, undefined, { isEntry: false });
 };
 
 test("dev middleware passes to next() for any path that did NOT come through resolveId", async () => {
@@ -939,6 +996,7 @@ const callLoadInServeModeWithMockGraph = async (
     importedModules: new Set<Node>(depNodes),
   };
   const server: ServerStub = {
+    config: { server: { fs: { strict: false } } },
     middlewares: { use: () => {} },
     ssrLoadModule: async (url) => (await import(url)) as Record<string, unknown>,
     moduleGraph: {
@@ -952,6 +1010,7 @@ const callLoadInServeModeWithMockGraph = async (
     __registered: [],
   };
   configureServerHook.call(null, server);
+  await registerWorkletSource(plugin, id);
   const loadHook = plugin.load as unknown as LoadFn | undefined;
   if (!loadHook) throw new Error("load missing");
   const ctx = makeMockEmitContext();
@@ -986,9 +1045,14 @@ test("dev HMR: editing a subgraph .uwk.ts invalidates the processors that import
     base: "/",
   });
   // Allowlist the processor via `?worklet` resolveId (no compile needed here).
-  (plugin.resolveId as unknown as ResolveIdFn).call(null, `${proc}?worklet`, undefined, {
-    isEntry: false,
-  });
+  await (plugin.resolveId as unknown as ResolveIdFn).call(
+    resolveContext,
+    `${proc}?worklet`,
+    undefined,
+    {
+      isEntry: false,
+    },
+  );
 
   // Module graph: the processor imports the subgraph; the processor's `?worklet`
   // virtual module is the thing HMR must invalidate when the subgraph changes.
@@ -998,6 +1062,7 @@ test("dev HMR: editing a subgraph .uwk.ts invalidates the processors that import
   const procVirtual = { id: `${VIRTUAL_ID_PREFIX}${proc}` };
   const invalidated: unknown[] = [];
   const server = {
+    config: { server: { fs: { strict: false } } },
     middlewares: { use: () => {} },
     ssrLoadModule: async () => {
       throw new Error("skip compile in this unit test");
@@ -1051,7 +1116,9 @@ test("dev mode WORKLET_ENTRY load returns null for an allowlisted sourcePath wit
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
   // Allowlist the fixture path through resolveId.
-  resolveHook.call(null, `${FIXTURE_GAIN_PATH}?worklet`, undefined, { isEntry: false });
+  await resolveHook.call(resolveContext, `${FIXTURE_GAIN_PATH}?worklet`, undefined, {
+    isEntry: false,
+  });
   const loadHook = plugin.load as unknown as LoadFn | undefined;
   if (!loadHook) throw new Error("load missing");
   const ctx = makeMockEmitContext();
@@ -1070,7 +1137,9 @@ test("dev mode WORKLET_ENTRY load with a fresh snapshot emits the matching templ
   await configHook.call(null, { command: "serve", root: "/", base: "/" });
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
-  resolveHook.call(null, `${FIXTURE_GAIN_PATH}?worklet`, undefined, { isEntry: false });
+  await resolveHook.call(resolveContext, `${FIXTURE_GAIN_PATH}?worklet`, undefined, {
+    isEntry: false,
+  });
   const loadHook = plugin.load as unknown as LoadFn | undefined;
   if (!loadHook) throw new Error("load missing");
   // Trigger the primary load = fills the snapshot ring + bakes the hash
@@ -1121,6 +1190,7 @@ test("dev mode transitive watch keys off `getModulesByFile`, not `getModuleById`
   const configureServerHook = plugin.configureServer as unknown as ConfigureServerFn | undefined;
   if (!configureServerHook) throw new Error("configureServer missing");
   const server = {
+    config: { server: { fs: { strict: false } } },
     middlewares: { use: () => {} },
     ssrLoadModule: async (url: string) => (await import(url)) as Record<string, unknown>,
     moduleGraph: {
@@ -1138,6 +1208,7 @@ test("dev mode transitive watch keys off `getModulesByFile`, not `getModuleById`
     __registered: [] as MiddlewareFn[],
   } as unknown as ServerStub;
   configureServerHook.call(null, server);
+  await registerWorkletSource(plugin, `${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`);
   const loadHook = plugin.load as unknown as LoadFn | undefined;
   if (!loadHook) throw new Error("load missing");
   const ctx = makeMockEmitContext();
@@ -1174,6 +1245,7 @@ const callLoadInServeModeWithCustomGraph = async (
   if (!configureServerHook) throw new Error("configureServer missing");
   const { rootNode } = build(FIXTURE_GAIN_PATH);
   const server: ServerStub = {
+    config: { server: { fs: { strict: false } } },
     middlewares: { use: () => {} },
     ssrLoadModule: async (url) => (await import(url)) as Record<string, unknown>,
     moduleGraph: {
@@ -1185,6 +1257,7 @@ const callLoadInServeModeWithCustomGraph = async (
     __registered: [],
   };
   configureServerHook.call(null, server);
+  await registerWorkletSource(plugin, id);
   const loadHook = plugin.load as unknown as LoadFn | undefined;
   if (!loadHook) throw new Error("load missing");
   const ctx = makeMockEmitContext();
@@ -1320,7 +1393,9 @@ test("configResolved appends `/` when `base` is an absolute path without trailin
   await configHook.call(null, { command: "serve", root: "/", base: "/sub" });
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
-  resolveHook.call(null, `${FIXTURE_GAIN_PATH}?worklet`, undefined, { isEntry: false });
+  await resolveHook.call(resolveContext, `${FIXTURE_GAIN_PATH}?worklet`, undefined, {
+    isEntry: false,
+  });
   const loadHook = plugin.load as unknown as LoadFn | undefined;
   if (!loadHook) throw new Error("load missing");
   const ctx = makeMockEmitContext();
@@ -1565,7 +1640,9 @@ test("dev mode WORKLET_ENTRY load returns null when the `?v=` query is missing e
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
   // Allowlist the fixture so the security gate does NOT short-circuit.
-  resolveHook.call(null, `${FIXTURE_GAIN_PATH}?worklet`, undefined, { isEntry: false });
+  await resolveHook.call(resolveContext, `${FIXTURE_GAIN_PATH}?worklet`, undefined, {
+    isEntry: false,
+  });
   const loadHook = plugin.load as unknown as LoadFn | undefined;
   if (!loadHook) throw new Error("load missing");
   const ctx = makeMockEmitContext();
@@ -1584,7 +1661,9 @@ test("dev mode WORKLET_ENTRY load returns null when the `?v=` value is malformed
   await configHook.call(null, { command: "serve", root: "/", base: "/" });
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
-  resolveHook.call(null, `${FIXTURE_GAIN_PATH}?worklet`, undefined, { isEntry: false });
+  await resolveHook.call(resolveContext, `${FIXTURE_GAIN_PATH}?worklet`, undefined, {
+    isEntry: false,
+  });
   const loadHook = plugin.load as unknown as LoadFn | undefined;
   if (!loadHook) throw new Error("load missing");
   const ctx = makeMockEmitContext();
@@ -1610,7 +1689,9 @@ test("dev mode reuses the same snapshot ring across two loads of the same source
   await configHook.call(null, { command: "serve", root: "/", base: "/" });
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
-  resolveHook.call(null, `${FIXTURE_GAIN_PATH}?worklet`, undefined, { isEntry: false });
+  await resolveHook.call(resolveContext, `${FIXTURE_GAIN_PATH}?worklet`, undefined, {
+    isEntry: false,
+  });
   const configureServerHook = plugin.configureServer as unknown as ConfigureServerFn | undefined;
   if (!configureServerHook) throw new Error("configureServer missing");
   const server = makeServerStub();

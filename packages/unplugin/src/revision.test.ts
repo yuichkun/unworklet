@@ -23,6 +23,7 @@ async function fixture() {
   const virtual = { id: `\0unworklet:${source}` };
   const raw = { id: source };
   const server = {
+    config: { server: { fs: { strict: false } } },
     middlewares: { use: () => {} },
     ssrLoadModule: async () => current,
     moduleGraph: {
@@ -32,7 +33,10 @@ async function fixture() {
     },
   };
   (plugin.configureServer as (server: unknown) => unknown)(server);
-  (plugin.resolveId as (id: string) => unknown)(`${source}?worklet`);
+  await (plugin.resolveId as (this: unknown, id: string) => Promise<unknown>).call(
+    { resolve: async (id: string) => ({ id }) },
+    `${source}?worklet`,
+  );
   const load = (id: string) =>
     (plugin.load as (this: unknown, id: string) => Promise<string>).call(
       { addWatchFile: () => {}, emitFile: () => "asset" },

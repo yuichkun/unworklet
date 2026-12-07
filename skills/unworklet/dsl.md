@@ -855,6 +855,16 @@ import stereoGain from "./stereo-gain.uwk.ts?worklet"; // primary
 // or: import stereoGain from "./stereo-gain.processor.ts?worklet";
 ```
 
+The specifier before `?worklet` resolves like any other Vite import: relative,
+project-root-relative (`/src/stereo-gain.uwk.ts?worklet`), a `resolve.alias`, a
+package file, or without its extension. — [cite: packages/unplugin/src/index.ts :: `const resolveWorkletSource = async (`]
+The dev server evaluates a processor that a browser asks for by URL alone (not
+through an import in an app module) only when Vite's `server.fs` rules let it
+serve that file. — [cite: packages/unplugin/src/index.ts :: `const fromRequest = !importer || importer.endsWith(".html");`]
+A production build evaluates a `.processor.ts` module with the build's `mode`,
+env, `define` and `resolve.alias`, so `import.meta.env.MODE` and aliased imports
+mean the same in the emitted WASM as in the bundle. — [cite: packages/unplugin/src/index.ts :: `resolve: { alias: config.resolve.alias },`]
+
 The export name is the filename camel-cased (`noise-drive.uwk.ts` → `noiseDrive`).
 
 ### `createNode(context, processor, options?)`
