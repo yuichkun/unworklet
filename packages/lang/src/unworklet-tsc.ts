@@ -19,7 +19,6 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 import type { WorkletNamespace } from "@unworklet/core";
 import { runTsc } from "@volar/typescript/lib/quickstart/runTsc.js";
@@ -242,30 +241,7 @@ async function populateWorkletsWitness(tsconfigPath: string | undefined): Promis
 await populateWorkletsWitness(projectConfig);
 
 const tscPath = createRequire(import.meta.url).resolve("typescript/lib/tsc");
-// The shipped ambient (`audioInput` / `state` / `mul` / … as globals) sits next to
-// this bin in `dist/`. A `.uwk.ts` writes no imports, so the lowered sugar needs it.
-const ambient = fileURLToPath(new URL("./ambient.d.ts", import.meta.url));
 
-/** `options` here is the very object `runTsc` builds the program from, so the
- * callback is the place to augment its root files — but `rootNames` is typed
- * `readonly`. Strip that to inject the ambient. */
-type Mutable<T> = { -readonly [K in keyof T]: T[K] };
-
-runTsc(tscPath, [".uwk.ts"], (ts, options) => {
-  // Inject the ambient into the program's root files — the CLI counterpart of the
-  // editor plugin's host `getScriptFileNames` decoration.
-  if (!options.rootNames.includes(ambient)) {
-    (options as Mutable<typeof options>).rootNames = [...options.rootNames, ambient];
-  }
-  // The ambient declares the authoring globals (`Node` / `event` / `process`) that
-  // intentionally shadow the same-named `lib.dom` / `@types/node` globals — a `.uwk.ts`
-  // writes no imports, so they must be global. That overlap is an artifact of
-  // injecting the ambient, not a mistake in the user's code, so it must not fail
-  // the build: under `skipLibCheck: false` it otherwise surfaces as `Duplicate
-  // identifier 'Node'` / `Cannot redeclare 'event'` pointing into `lib.dom.d.ts`.
-  // Skipping `.d.ts` checks scopes this checker to its job — the sugar. Your
-  // `.uwk.ts` / `.ts` are still fully checked; auditing `lib` / `@types` conflicts
-  // is your own `tsc`'s job, which never injects this ambient and so never sees it.
-  options.options.skipLibCheck = true;
+runTsc(tscPath, [".uwk.ts"], (ts) => {
   return { languagePlugins: [createUwkLanguagePlugin(ts)] };
 });

@@ -10,6 +10,9 @@
  *     anchor (so diagnostics still project back, invisibly to navigation).
  */
 
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
 import type { CodeMapping } from "@volar/language-core";
 import { expect, test } from "vite-plus/test";
 
@@ -422,7 +425,8 @@ process(() => { forSample((i) => { out.ch(0)[i] = input.ch(0)[i] * A; }); });`;
 
 test("the virtual module shadows the Node `process` global and is a module", () => {
   const c = code(mono("", `out.ch(0)[i] = input.ch(0)[i];`));
-  expect(c.startsWith("declare function process(callback: () => void): void;\n")).toBe(true);
+  const prefix = c.slice(0, c.indexOf("const input ="));
+  expect(prefix).toContain("\ndeclare function process(callback: () => void): void;\n");
   expect(c.trimEnd().endsWith("export {};")).toBe(true);
 });
 
@@ -487,7 +491,25 @@ test.each(["emit", "emitIf"])("a shorthand state payload is read for %s", (metho
       `ev.${method}(${args}{ atSample: i, peak });`,
     ),
   );
-  expect(result).toContain("peak: peak.read()");
+  expect(result).toContain("peak: { peak }.peak.read()");
+});
+
+test("a shorthand state payload keeps a navigable reference to the state", () => {
+  const src = mono(
+    'const peak = state.f32(0);\nconst ev = event<{ peak: number }>({ to: "main", name: "ev" });',
+    "ev.emitIf(true, { peak });",
+  );
+  const result = gen(src);
+  const shorthand = src.indexOf("{ peak }") + "{ ".length;
+  const covering = result.mappings.filter(
+    (m) => m.sourceOffsets[0] === shorthand && m.lengths[0] === "peak".length,
+  );
+  expect(covering).toHaveLength(1);
+  const generated = covering[0]!.generatedOffsets[0]!;
+  expect(result.code.slice(generated - "peak: { ".length, generated + "peak }".length)).toBe(
+    "peak: { peak }",
+  );
+  expect(covering[0]!.data.navigation).toBe(true);
 });
 
 test.each(["const copy = { peak };", "consume({ peak });", "logger.info({ peak });"])(
@@ -495,7 +517,7 @@ test.each(["const copy = { peak };", "consume({ peak });", "logger.info({ peak }
   (body) => {
     const result = code(mono("const peak = state.f32(0);", body));
     expect(result).toContain(body);
-    expect(result).not.toContain("peak: peak.read()");
+    expect(result).not.toContain(".peak.read()");
   },
 );
 
@@ -508,4 +530,77 @@ test("a JavaScript-guarded event emit remains authored control flow", () => {
   );
   expect(result).toContain("if (true) ev.emit(");
   expect(result).not.toContain("emitIf");
+});
+
+test("authoring names the file imports or declares at module scope are not redeclared", () => {
+  const result = code(`import type { Node } from "@unworklet/core";
+import { event as ev, f32 } from "@unworklet/core";
+import * as core from "@unworklet/core";
+import defaultExport from "./other.ts";
+import legacy = require("./legacy.cjs");
+const [out, { input }] = [audioOutput({ channels: 1 }), { input: 1 }];
+function abs() {}
+class min {}
+enum max {}
+namespace clamp {}
+interface State {}
+type ctx = number;
+process(() => {});`);
+  const prefix = result.slice(0, result.indexOf("import type"));
+  for (const name of [
+    "Node",
+    "ev",
+    "f32",
+    "core",
+    "defaultExport",
+    "legacy",
+    "out",
+    "input",
+    "abs",
+    "min",
+    "max",
+    "clamp",
+    "State",
+  ]) {
+    expect(prefix, name).not.toMatch(new RegExp(`(const|function|type) ${name}\\b`));
+  }
+  // `type ctx` is a type: the value `ctx` is still declared, `event` was imported under an alias.
+  expect(prefix).toContain("declare const ctx:");
+  expect(prefix).toContain("declare const event:");
+  expect(prefix).toContain("declare const mul:");
+  expect(prefix).toContain("declare function process(");
+});
+
+test.each([
+  'import "./side-effect.ts";\nexport default function () {}\ndeclare module "virtual" {}',
+  "export default class {}",
+])("unnamed module-scope declarations bind no authoring name: %s", (source) => {
+  const result = code(`${source}\nprocess(() => {});`);
+  expect(result).toContain("declare const mul:");
+  expect(result).toContain("type Node<");
+});
+
+test("a bare Node defaults its type argument", () => {
+  expect(code("const x = 1;")).toMatch(
+    /type Node<T extends [^>]*= import\("@unworklet\/core"\)\.ScalarType>/,
+  );
+});
+
+test("sugar over a subgraph imported from a sibling file desugars when the source path is given", () => {
+  // Inside this package so the sibling's `@unworklet/core` resolves like a consumer's.
+  const dir = mkdtempSync(path.join(import.meta.dirname, "../../.uwk-sibling-"));
+  try {
+    writeFileSync(
+      path.join(dir, "voice.uwk.ts"),
+      "export const voice = defineSubgraph(() => ({ tick: () => f32(0.25) }));",
+    );
+    const src = `import { voice } from "./voice.uwk.ts";
+const out = audioOutput({ channels: 1, name: "main" });
+const v = instantiate(voice, { name: "v" });
+process(() => forSample((i) => { out.ch(0)[i] = v.tick() * 2; }));`;
+    const result = generateVirtualCode(src, { sourcePath: path.join(dir, "synth.uwk.ts") });
+    expect(result.code).toContain("mul(v.tick(), 2)");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -21,11 +21,9 @@ import {
   COLLIDING_IMPORTS,
   COLLIDING_SCOPE_BODIES,
 } from "../../test/generated-helpers.ts";
-import { AMBIENT_DTS } from "../ambient.ts";
 import { createUwkLanguagePlugin } from "./languagePlugin.ts";
 
 const DIR = import.meta.dirname;
-const AMBIENT_PATH = `${DIR}/__uwk_ambient__.d.ts`;
 
 const COMPILER_OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ESNext,
@@ -45,17 +43,18 @@ const COMPILER_OPTIONS: ts.CompilerOptions = {
 // fixture as a distinct in-memory `.uwk.ts` file, so per-test cost is an
 // incremental program update rather than a full type-environment reload — which
 // keeps the suite fast enough not to starve the heavier snapshot tests under
-// parallel coverage.
+// parallel coverage. No ambient `.d.ts` is added: the virtual code of a `.uwk.ts`
+// declares its own authoring names, so they never reach the program's other files.
 const fixtures = new Map<string, string>();
 let projectVersion = 0;
 let fixtureCounter = 0;
 
 const sharedLs: ts.LanguageService = (() => {
   const snapshotText = (fileName: string): string | undefined =>
-    fileName === AMBIENT_PATH ? AMBIENT_DTS : (fixtures.get(fileName) ?? ts.sys.readFile(fileName));
+    fixtures.get(fileName) ?? ts.sys.readFile(fileName);
   const host: ts.LanguageServiceHost = {
     getCompilationSettings: () => COMPILER_OPTIONS,
-    getScriptFileNames: () => [AMBIENT_PATH, ...fixtures.keys()],
+    getScriptFileNames: () => [...fixtures.keys()],
     getProjectVersion: () => String(projectVersion),
     getScriptVersion: () => "0",
     getScriptSnapshot: (fileName) => {
@@ -64,8 +63,7 @@ const sharedLs: ts.LanguageService = (() => {
     },
     getCurrentDirectory: () => DIR,
     getDefaultLibFileName: (o) => ts.getDefaultLibFilePath(o),
-    fileExists: (fileName) =>
-      fileName === AMBIENT_PATH || fixtures.has(fileName) || ts.sys.fileExists(fileName),
+    fileExists: (fileName) => fixtures.has(fileName) || ts.sys.fileExists(fileName),
     readFile: (fileName) => snapshotText(fileName),
     readDirectory: (path, exts, exclude, include, depth) =>
       ts.sys.readDirectory(path, exts, exclude, include, depth),
@@ -93,9 +91,12 @@ const sharedLs: ts.LanguageService = (() => {
   return proxied.proxy;
 })();
 
-/** Register `source` as a fresh `.uwk.ts` file in the shared service. */
-function service(source: string): { ls: ts.LanguageService; fileName: string } {
-  const fileName = `${DIR}/__fixture_${fixtureCounter++}__.uwk.ts`;
+/** Register `source` as a fresh `.uwk.ts` (or plain `.ts`) file in the shared service. */
+function service(
+  source: string,
+  extension = ".uwk.ts",
+): { ls: ts.LanguageService; fileName: string } {
+  const fileName = `${DIR}/__fixture_${fixtureCounter++}__${extension}`;
   fixtures.set(fileName, source);
   projectVersion += 1;
   return { ls: sharedLs, fileName };
@@ -103,8 +104,8 @@ function service(source: string): { ls: ts.LanguageService; fileName: string } {
 
 type SimpleDiag = { message: string; span: string | undefined };
 
-function diagnostics(source: string): SimpleDiag[] {
-  const { ls, fileName } = service(source);
+function diagnostics(source: string, extension?: string): SimpleDiag[] {
+  const { ls, fileName } = service(source, extension);
   return ls.getSemanticDiagnostics(fileName).map((d) => ({
     message: ts.flattenDiagnosticMessageText(d.messageText, " "),
     span:
@@ -424,4 +425,109 @@ process(() => {
   // the definition span lands on the `gain` declaration binding (offset of `const gain`)
   expect(src.slice(def.textSpan.start, def.textSpan.start + def.textSpan.length)).toBe("gain");
   expect(def.textSpan.start).toBe(src.indexOf("const gain") + "const ".length);
+});
+
+// ───────────────────── explicit imports of authoring names ─────────────────────
+
+test("an explicit `import type { Node }` from core reports NO diagnostics", () => {
+  const src = `import type { Node } from "@unworklet/core";
+export const onepole = defineSubgraph((coef: Node<"f32">) => {
+  const z1 = state.f32(0).named("z1");
+  return { tick: (x: Node<"f32">) => { const y = z1 + (x - z1) * coef; z1.write(y); return y; } };
+});`;
+  expect(diagnostics(src)).toEqual([]);
+});
+
+test("an explicit `import { event }` from core reports NO diagnostics", () => {
+  const src = `import { event } from "@unworklet/core";
+const out = audioOutput({ channels: 1, name: "main" });
+const ping = event<{ go: number }>({ from: "main", name: "ping" });
+const lvl = state.f32(0).named();
+process(() => {
+  ping.onReceive(({ go }) => { lvl.write(f32(go)); });
+  forSample((i) => { out.ch(0)[i] = lvl * 0.5; });
+});`;
+  expect(diagnostics(src)).toEqual([]);
+});
+
+test("a bare `Node` annotation defaults its type argument as the ambient does", () => {
+  const src = `function passthrough(x: Node): Node { return x; }
+const input = audioInput({ channels: 1, name: "main" });
+const out = audioOutput({ channels: 1, name: "main" });
+process(() => { forSample((i) => { out.ch(0)[i] = passthrough(input.ch(0)[i]) as Node<"f32">; }); });`;
+  expect(diagnostics(src)).toEqual([]);
+});
+
+test("a module-scope binding that reuses an authoring name is the author's own", () => {
+  const src = `const max = (a: number, b: number) => (a > b ? a : b);
+type State = { level: number };
+const s: State = { level: max(1, 2) };
+const out = audioOutput({ channels: 1, name: "main" });
+process(() => { forSample((i) => { out.ch(0)[i] = f32(s.level); }); });`;
+  expect(diagnostics(src)).toEqual([]);
+});
+
+// ───────────────────── authoring names stay inside .uwk.ts ─────────────────────
+
+test("a plain .ts file in the same program does not see the .uwk.ts authoring names", () => {
+  service(`const out = audioOutput({ channels: 1, name: "main" });
+process(() => { forSample((i) => { out.ch(0)[i] = f32(0); }); });`);
+  const src = `export function delaySamples(): number {
+  return Math.round(ctx.sampleRate * 0.25);
+}
+export const louder = max(1, 2);
+export const channels = out.ch(0);
+export type N = Node<"f32">;`;
+  expect(diagnostics(src, ".ts").map((d) => d.message)).toEqual([
+    "Cannot find name 'ctx'.",
+    "Cannot find name 'max'.",
+    "Cannot find name 'out'.",
+    "Cannot find name 'Node'.",
+  ]);
+});
+
+// ───────────────────── rename / references on a shorthand payload ─────────────────────
+
+const SHORTHAND_PAYLOAD = `const input = audioInput({ channels: 1, name: "main" });
+const out = audioOutput({ channels: 1, name: "main" });
+const level = event<{ peak: number }>({ to: "main", name: "level" });
+const peak = state.f32(0).named();
+process(() => {
+  forSample((i) => {
+    peak.write(abs(input.ch(0)[i]));
+    out.ch(0)[i] = input.ch(0)[i];
+    level.emitIf(peak > 0.9, { peak });
+  });
+});`;
+
+test("renaming a state used as a shorthand emit payload rewrites the shorthand to long form", () => {
+  const { ls, fileName } = service(SHORTHAND_PAYLOAD);
+  const declaration = SHORTHAND_PAYLOAD.indexOf("const peak") + "const ".length;
+  const shorthand = SHORTHAND_PAYLOAD.indexOf("{ peak }") + "{ ".length;
+  const locations = ls.findRenameLocations(fileName, declaration + 1, false, false, {
+    providePrefixAndSuffixTextForRename: true,
+  });
+  const spans = (locations ?? [])
+    .map((l) => ({ start: l.textSpan.start, length: l.textSpan.length, prefix: l.prefixText }))
+    .sort((a, b) => a.start - b.start);
+  expect(spans).toEqual([
+    { start: declaration, length: 4, prefix: undefined },
+    { start: SHORTHAND_PAYLOAD.indexOf("peak.write"), length: 4, prefix: undefined },
+    { start: SHORTHAND_PAYLOAD.indexOf("peak > 0.9"), length: 4, prefix: undefined },
+    { start: shorthand, length: 4, prefix: "peak: " },
+  ]);
+});
+
+test("find-all-references on a state includes its shorthand emit payload", () => {
+  const { ls, fileName } = service(SHORTHAND_PAYLOAD);
+  const declaration = SHORTHAND_PAYLOAD.indexOf("const peak") + "const ".length;
+  const starts = (ls.getReferencesAtPosition(fileName, declaration + 1) ?? [])
+    .map((r) => r.textSpan.start)
+    .sort((a, b) => a - b);
+  expect(starts).toEqual([
+    declaration,
+    SHORTHAND_PAYLOAD.indexOf("peak.write"),
+    SHORTHAND_PAYLOAD.indexOf("peak > 0.9"),
+    SHORTHAND_PAYLOAD.indexOf("{ peak }") + "{ ".length,
+  ]);
 });

@@ -138,14 +138,13 @@ process(() => {
   expect(code).toBe(0);
 });
 
-test("unworklet-tsc passes on a real DOM + @types/node app with skipLibCheck off (the injected ambient globals must not fail the build)", () => {
+test("unworklet-tsc passes on a real DOM + @types/node app with skipLibCheck off (the authoring names must not collide with platform globals)", () => {
   // The blind-install repro: a normal audio app loads lib.dom (global `Node`,
-  // `event`) and @types/node (global `process`). The ambient declares those same
-  // names as authoring globals, so they collide as `Duplicate identifier` /
-  // `Cannot redeclare` in `.d.ts` space. That overlap is an artifact of injecting
-  // the ambient — not an error in the user's code — so the checker must pass it
-  // regardless of `skipLibCheck`. Its OWN tsconfig (separate dir) so the shared
-  // one is untouched.
+  // `event`) and @types/node (global `process`) — the same names a `.uwk.ts`
+  // uses as authoring names. Those stay local to each `.uwk.ts` module, so a
+  // strict `skipLibCheck: false` shop sees no `Duplicate identifier` /
+  // `Cannot redeclare`. Its OWN tsconfig (separate dir) so the shared one is
+  // untouched.
   const app = path.join(dir, "realapp");
   mkdirSync(app, { recursive: true });
   writeFileSync(
@@ -159,7 +158,7 @@ test("unworklet-tsc passes on a real DOM + @types/node app with skipLibCheck off
         types: ["node"], // global `process` from @types/node
         strict: true,
         noEmit: true,
-        skipLibCheck: false, // the strict shop — the ambient overlap must still pass
+        skipLibCheck: false, // the strict shop
         // deliberately NO `plugins` — the CLI injects the language plugin itself.
       },
       include: ["synth.uwk.ts"],
@@ -718,4 +717,110 @@ process(() => {
   const after = readFileSync(witness, "utf8");
   expect(after).toMatch(/mine\.uwk\.ts\?worklet/);
   expect(after).toMatch(/elsewhere\.uwk\.ts\?worklet/);
+});
+
+/** A project of its own under `dir`, with a `nodenext` + DOM tsconfig over `include`. */
+function project(name: string, include: string[], files: Record<string, string>): string {
+  const app = path.join(dir, name);
+  mkdirSync(app, { recursive: true });
+  writeFileSync(
+    path.join(app, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: {
+        module: "nodenext",
+        moduleResolution: "nodenext",
+        allowImportingTsExtensions: true,
+        lib: ["es2023", "dom", "dom.iterable"],
+        strict: true,
+        noEmit: true,
+        skipLibCheck: true,
+        types: [],
+      },
+      include,
+    }),
+  );
+  for (const [file, text] of Object.entries(files)) writeFileSync(path.join(app, file), text);
+  return app;
+}
+
+test("sugar over a subgraph imported from a sibling .uwk.ts type-checks", () => {
+  const app = project("sibling-sugar", ["*.uwk.ts"], {
+    "voice.uwk.ts": "export const voice = defineSubgraph(() => ({ tick: () => f32(0.25) }));",
+    "synth.uwk.ts": `import { voice } from "./voice.uwk.ts";
+const out = audioOutput({ channels: 1, name: "main" });
+const v = instantiate(voice, { name: "v" });
+process(() => forSample((i) => { out.ch(0)[i] = v.tick() * 2; }));`,
+  });
+  const r = spawnSync("node", [bin, "--noEmit"], { cwd: app, encoding: "utf8" });
+  const output = `${r.stdout}${r.stderr}`;
+  expect(output).toBe("");
+  expect(r.status).toBe(0);
+});
+
+test("explicit imports of authoring names and a bare Node type-check as the build accepts them", () => {
+  const app = project("explicit-imports", ["*.uwk.ts"], {
+    "lib.uwk.ts": `import type { Node } from "@unworklet/core";
+
+export const onepole = defineSubgraph((coef: Node<"f32">) => {
+  const z1 = state.f32(0).named("z1");
+  return { tick: (x: Node<"f32">) => { const y = z1 + (x - z1) * coef; z1.write(y); return y; } };
+});`,
+    "synth.uwk.ts": `import { event } from "@unworklet/core";
+import { onepole } from "./lib.uwk.ts";
+
+const input = audioInput({ channels: 1, name: "main" });
+const out = audioOutput({ channels: 1, name: "main" });
+const ping = event<{ go: number }>({ from: "main", name: "ping" });
+const lvl = state.f32(0).named();
+const lpf = instantiate(onepole, f32(0.2), { name: "lpf" });
+
+process(() => {
+  ping.onReceive(({ go }) => { lvl.write(f32(go)); });
+  forSample((i) => { out.ch(0)[i] = lpf.tick(input.ch(0)[i]) * lvl; });
+});`,
+    "passthrough.uwk.ts": `function passthrough(x: Node): Node { return x; }
+
+const input = audioInput({ channels: 1, name: "main" });
+const out = audioOutput({ channels: 1, name: "main" });
+process(() => { forSample((i) => { out.ch(0)[i] = passthrough(input.ch(0)[i]) as Node<"f32">; }); });`,
+  });
+  const r = spawnSync("node", [bin, "--noEmit"], { cwd: app, encoding: "utf8" });
+  const output = `${r.stdout}${r.stderr}`;
+  expect(output).toBe("");
+  expect(r.status).toBe(0);
+});
+
+test("plain .ts and .processor.ts files are checked as tsc checks them, without the .uwk.ts names", () => {
+  const app = project("plain-ts", ["*.ts"], {
+    "synth.uwk.ts": `const out = audioOutput({ channels: 1, name: "main" });
+process(() => { forSample((i) => { out.ch(0)[i] = f32(0); }); });`,
+    "main.ts": `export function delaySamples(): number {
+  return Math.round(ctx.sampleRate * 0.25);
+}
+export const louder = max(1, 2);
+export const channels = out.ch(0);`,
+    "gain.processor.ts": `import { audioInput, audioOutput, defineProcessor, forSample } from "@unworklet/core";
+
+export const gain = defineProcessor(() => {
+  const input = audioInput({ channels: 1, name: "main" });
+  const out = audioOutput({ channels: 1, name: "main" });
+  return {
+    process: () => {
+      forSample((i) => {
+        out.ch(0).at(i).write(mul(input.ch(0).at(i), 0.5));
+      });
+    },
+  };
+});`,
+  });
+  const r = spawnSync("node", [bin, "--noEmit"], { cwd: app, encoding: "utf8" });
+  const output = `${r.stdout}${r.stderr}`;
+  const errors = output.split("\n").filter((line) => line.includes("error TS"));
+  expect(errors).toEqual([
+    "gain.processor.ts(9,31): error TS2304: Cannot find name 'mul'.",
+    "main.ts(2,21): error TS2304: Cannot find name 'ctx'.",
+    "main.ts(4,23): error TS2304: Cannot find name 'max'.",
+    "main.ts(5,25): error TS2304: Cannot find name 'out'.",
+  ]);
+  expect(r.status).not.toBe(0);
 });

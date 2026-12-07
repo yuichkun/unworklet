@@ -11,16 +11,20 @@
  * - `process` / `migrations` / `options` / `input` / `out` / `ctx` / `$prev` are
  *   `.uwk.ts`-only ambients that have no `@unworklet/core` export.
  *
- * This same string is the program's in-memory type source AND (later) the shipped
- * `ambient.d.ts` for editor LSP — one source of truth.
+ * This same string is the lowering program's in-memory type source, the shipped
+ * `ambient.d.ts`, and the source of the declarations the editor's virtual code
+ * prepends to each `.uwk.ts` (see `ide/virtualCode.ts`) — one source of truth.
+ * Every type is written fully qualified so a declaration still reads correctly
+ * when copied out of this file on its own.
  */
 export const AMBIENT_DTS = `
-import type { AudioInputHandle, AudioOutputHandle, ProcessorContext, ScalarType } from "@unworklet/core";
+// Binds core's module symbol for the lowering (the auto-name pass reads it from here).
+import type {} from "@unworklet/core";
 
 declare global {
   // Type aliases so a .uwk.ts can annotate L1-helper / subgraph signatures.
-  type Node<T extends ScalarType | "f32x4" = ScalarType> = import("@unworklet/core").Node<T>;
-  type State<T extends ScalarType> = import("@unworklet/core").State<T>;
+  type Node<T extends import("@unworklet/core").ScalarType | "f32x4" = import("@unworklet/core").ScalarType> = import("@unworklet/core").Node<T>;
+  type State<T extends import("@unworklet/core").ScalarType> = import("@unworklet/core").State<T>;
 
   // ── Declaration helpers (reuse the exact runtime types of the core exports) ──
   const state: typeof import("@unworklet/core").state;
@@ -31,8 +35,8 @@ declare global {
   const noiseSource: typeof import("@unworklet/core").noiseSource;
 
   // ── Audio I/O (name optional in .uwk.ts; the auto-name pass fills it) ──
-  function audioInput<C extends number>(options: { channels: C; name?: string }): AudioInputHandle<C>;
-  function audioOutput<C extends number>(options: { channels: C; name?: string }): AudioOutputHandle<C>;
+  function audioInput<C extends number>(options: { channels: C; name?: string }): import("@unworklet/core").AudioInputHandle<C>;
+  function audioOutput<C extends number>(options: { channels: C; name?: string }): import("@unworklet/core").AudioOutputHandle<C>;
 
   // ── Loop + control ──
   const forSample: typeof import("@unworklet/core").forSample;
@@ -95,11 +99,11 @@ declare global {
   function process(callback: () => void): void;
   function migrations(list: unknown[]): void;
   function options(opts: unknown): void;
-  const input: AudioInputHandle<2>;
-  const out: AudioOutputHandle<2>;
-  const ctx: ProcessorContext;
+  const input: import("@unworklet/core").AudioInputHandle<2>;
+  const out: import("@unworklet/core").AudioOutputHandle<2>;
+  const ctx: import("@unworklet/core").ProcessorContext;
   /** Contextual keyword: the previous-call return value inside a defineSubgraph method. */
-  const $prev: Node<ScalarType>;
+  const $prev: import("@unworklet/core").Node<import("@unworklet/core").ScalarType>;
 }
 
 export {};

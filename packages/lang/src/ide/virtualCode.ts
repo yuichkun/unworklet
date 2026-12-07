@@ -12,9 +12,9 @@
  * Unlike {@link lower}, the output is NOT wrapped in `defineProcessor` and injects
  * no runtime import: the file keeps its ambient shape (`process(() => {...})`,
  * module-level declarations) and resolves `audioInput` / `state` / `process` / `input` / `out` /
- * `$prev` against the shipped ambient `.d.ts` (the same `AMBIENT_DTS` the lowering's
- * type queries use). The editor only needs the source to *type-check* and to map
- * positions back — it does not need a runnable module.
+ * `$prev` against module-local copies of the ambient's declarations (the same
+ * `AMBIENT_DTS` the lowering's type queries use). The editor only needs the source
+ * to *type-check* and to map positions back — it does not need a runnable module.
  *
  * Every generated character carries a Volar {@link CodeMapping}:
  *  - text the author wrote maps 1:1 to its source offset with all features on, so
@@ -31,7 +31,8 @@
 import type { CodeInformation, CodeMapping } from "@volar/language-core/lib/types.js";
 import ts from "typescript";
 
-import { authoredBindingNames } from "../bindings.ts";
+import { AMBIENT_DTS } from "../ambient.ts";
+import { authoredBindingNames, collectBindingNames } from "../bindings.ts";
 import { argIsInjectable, calledMethod, optionsHaveName, rootCallee } from "../passes/autoName.ts";
 import { classify, isDspExpr, isSugarBinaryOperator, isSugarPrefixOperator } from "../classify.ts";
 import { readsAsBareState } from "../passes/bareState.ts";
@@ -53,22 +54,71 @@ const FULL: CodeInformation = {
 const SYNTH: CodeInformation = { verification: true };
 
 /**
- * Prepended to the virtual module. `export {}` (appended) makes the file a module
- * so these local declarations shadow BOTH the ambient `declare global` macros AND
- * the platform globals they collide with — otherwise the platform global wins:
- * - `process` vs `@types/node`'s `var process: Process` ("Type 'Process' has no
- *   call signatures" on every `process(() => {...})`).
- * - `event` vs `lib.dom`'s `var event: Event | undefined` ("Property 'midi' does
- *   not exist on type 'Event'" on every `event.midi(...)` / `event<T>(...)`).
- * - `Node` vs `lib.dom`'s non-generic `interface Node` ("Node is not generic" on
- *   every `Node<"f32">` L1-helper annotation under a DOM lib).
- * The remaining ambient names collide with nothing in lib / node.
+ * The ambient's declarations, re-stated as module-local ones. They are prepended
+ * to each virtual module instead of being added to the program as a global
+ * `.d.ts`: a global would make `ctx` / `out` / `max` / … resolve in every other
+ * `.ts` file of the program too, so a forgotten import there would type-check
+ * and fail only at runtime. `export {}` (appended) makes the file a module, so
+ * these local declarations also shadow the platform globals they collide with:
+ * - `process` vs `@types/node`'s `var process: Process`.
+ * - `event` vs `lib.dom`'s `var event: Event | undefined`.
+ * - `Node` vs `lib.dom`'s non-generic `interface Node`.
  */
-const MODULE_PREFIX =
-  "declare function process(callback: () => void): void;\n" +
-  'declare const event: typeof import("@unworklet/core").event;\n' +
-  'type Node<T extends import("@unworklet/core").ScalarType | "f32x4"> = import("@unworklet/core").Node<T>;\n';
+const AMBIENT_DECLARATIONS: readonly { name: string; isType: boolean; text: string }[] = (() => {
+  const file = ts.createSourceFile("ambient.d.ts", AMBIENT_DTS, ts.ScriptTarget.Latest, true);
+  const global = file.statements.find(ts.isModuleDeclaration)!.body as ts.ModuleBlock;
+  return global.statements.map((stmt) => {
+    const isType = ts.isTypeAliasDeclaration(stmt);
+    const name = isType
+      ? stmt.name.text
+      : ts.isFunctionDeclaration(stmt)
+        ? stmt.name!.text
+        : ((stmt as ts.VariableStatement).declarationList.declarations[0]!.name as ts.Identifier)
+            .text;
+    return { name, isType, text: isType ? stmt.getText(file) : `declare ${stmt.getText(file)}` };
+  });
+})();
 const MODULE_SUFFIX = "\nexport {};\n";
+
+/**
+ * The names the author binds at module scope, by meaning. An authoring name the
+ * file declares or imports itself is the author's: re-declaring it next to theirs
+ * is a "Cannot redeclare" / "Import declaration conflicts" error. An import or a
+ * class / enum / namespace occupies both meanings.
+ */
+function moduleScopeNames(sourceFile: ts.SourceFile): { values: Set<string>; types: Set<string> } {
+  const values = new Set<string>();
+  const types = new Set<string>();
+  const both = (name: string): void => {
+    values.add(name);
+    types.add(name);
+  };
+  for (const stmt of sourceFile.statements) {
+    if (ts.isImportDeclaration(stmt)) {
+      const clause = stmt.importClause;
+      if (clause?.name !== undefined) both(clause.name.text);
+      const bindings = clause?.namedBindings;
+      if (bindings !== undefined && ts.isNamespaceImport(bindings)) both(bindings.name.text);
+      else bindings?.elements.forEach((el) => both(el.name.text));
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) collectBindingNames(decl.name, values);
+    } else if (ts.isFunctionDeclaration(stmt)) {
+      if (stmt.name !== undefined) values.add(stmt.name.text);
+    } else if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
+      types.add(stmt.name.text);
+    } else if (
+      (ts.isClassDeclaration(stmt) ||
+        ts.isEnumDeclaration(stmt) ||
+        ts.isModuleDeclaration(stmt) ||
+        ts.isImportEqualsDeclaration(stmt)) &&
+      stmt.name !== undefined &&
+      ts.isIdentifier(stmt.name)
+    ) {
+      both(stmt.name.text);
+    }
+  }
+  return { values, types };
+}
 
 /** A name string the auto-name pass would inject, materialised as source text. */
 type Insertion = { offset: number; text: string };
@@ -78,6 +128,8 @@ export type VirtualCodeResult = { code: string; mappings: CodeMapping[] };
 export type GenerateOptions = {
   /** Replay a captured file-system snapshot (browser, no disk). */
   snapshot?: FsSnapshot;
+  /** The file's real path, so its relative imports resolve for the sugar analysis. */
+  sourcePath?: string;
 };
 
 /**
@@ -203,10 +255,13 @@ export function generateVirtualCode(
   source: string,
   options: GenerateOptions = {},
 ): VirtualCodeResult {
-  const { checker, sourceFile } = buildProgram(source, { snapshot: options.snapshot });
+  const { checker, sourceFile } = buildProgram(source, options);
   const text = sourceFile.text;
   const b = new Builder();
-  b.raw(MODULE_PREFIX);
+  const authored = moduleScopeNames(sourceFile);
+  for (const decl of AMBIENT_DECLARATIONS) {
+    if (!(decl.isType ? authored.types : authored.values).has(decl.name)) b.raw(`${decl.text}\n`);
+  }
   let cursor = 0;
 
   const bound = authoredBindingNames(sourceFile);
@@ -443,8 +498,14 @@ export function generateVirtualCode(
         ts.isPropertyAccessExpression(call.expression) &&
         (call.expression.name.text === "emit" || call.expression.name.text === "emitIf")
       ) {
+        // `{ peak: { peak }.peak.read() }`: the author's token becomes the inner
+        // shorthand, so rename / references on the state find it and a rename
+        // gets TypeScript's own `peak: ` prefix, as on any shorthand.
+        const start = node.getStart(sourceFile);
+        flushTo(start);
+        b.synth(`${node.name.text}: { `, start);
         flushTo(node.getEnd());
-        b.synth(`: ${node.name.text}.read()`, node.getEnd());
+        b.synth(` }.${node.name.text}.read()`, node.getEnd());
         return true;
       }
     }

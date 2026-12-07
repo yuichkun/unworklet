@@ -87,11 +87,10 @@ export default defineConfig(({ command }) => ({
   host is present; there is no devtools-enable option.
 - The `@vitejs/devtools-kit` major must match `@unworklet/unplugin`'s peer (`^0.4.0`). A different major uses a different anonymous-RPC scope and every panel push is silently rejected. Full rationale, the 4 panels, and cross-origin isolation → devtools.md.
 - **`vite.config.ts` itself falls inside the seeded tsconfig's `include`** (the
-  glob picks up every `.ts` in the project). The `.uwk.ts` ambient
-  `process(cb: () => void)` therefore shadows node's `process` global, so
-  writing `process.env.VITEST` above type-errors with `TS2339`. Follow §3's
-  extending pattern and add `"node"` to `types` so `process.env` type-checks in
-  the config file too: `"types": ["@unworklet/unplugin/client", "node"]`.
+  glob picks up every `.ts` in the project), and its `types` list turns off
+  automatic `@types` loading, so `process.env.VITEST` above needs node's types.
+  Follow §3's extending pattern and add `"node"` to `types` so `process.env`
+  type-checks in the config file too: `"types": ["@unworklet/unplugin/client", "node"]`.
 
 (Auto-dock hook: [cite: packages/unplugin/src/index.ts :: `devtools: { setup: async (ctx) => {`].)
 

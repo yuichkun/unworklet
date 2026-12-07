@@ -94,6 +94,9 @@ log pow sqrt floor ceil frac abs min max clamp pipe`
 - `.uwk.ts`-only ambients: `process` `migrations` `options` `input` `out` `ctx`
   `$prev`
 - Type aliases (for annotating helper / subgraph params): `Node<T>` `State<T>`
+- Importing one of these names from `@unworklet/core` yourself is allowed (your import wins);
+  a bare `Node` means `Node<ScalarType>`. The names exist only inside `.uwk.ts` files — a plain
+  `.ts` / `.processor.ts` must import what it uses.
 
 ---
 
