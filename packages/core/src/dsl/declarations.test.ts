@@ -872,6 +872,25 @@ test("snapshot 'persistent' without a user-defined name is rejected at graph-cap
   ).toThrow(/state slot with snapshot 'persistent' requires user-defined name/);
 });
 
+test("a per-profile snapshot that is persistent in any profile requires a user-defined name", () => {
+  expect(() =>
+    runCapture(newCaptureContext(), () => {
+      state.f32(0).expose({ snapshot: { live: "persistent" } });
+    }),
+  ).toThrow(/state slot with snapshot 'persistent' requires user-defined name/);
+  expect(() =>
+    runCapture(newCaptureContext(), () => {
+      state.f32(0).expose({ snapshot: { live: "transient", preset: "persistent" } });
+    }),
+  ).toThrow(/state slot with snapshot 'persistent' requires user-defined name/);
+  expect(() =>
+    runCapture(newCaptureContext(), () => {
+      state.f32(0).expose({ snapshot: { live: "transient" } });
+      state.f32(0).expose({ name: "x", snapshot: { live: "persistent" } });
+    }),
+  ).not.toThrow();
+});
+
 test("snapshot 'transient' without a user-defined name = OK (equivalent to plain factory)", () => {
   const ctx = newCaptureContext();
   expect(() =>
@@ -1075,6 +1094,19 @@ test("buffer snapshot 'persistent' without a user-defined name = reject", () => 
       state.buffer.f32({ size: 8 }).expose({ snapshot: "persistent" });
     }),
   ).toThrow(/buffer with snapshot 'persistent' requires user-defined name/);
+});
+
+test("buffer per-profile snapshot that is persistent in any profile requires a user-defined name", () => {
+  expect(() =>
+    runCapture(newCaptureContext(), () => {
+      state.buffer.f32({ size: 8 }).expose({ snapshot: { live: "persistent" } });
+    }),
+  ).toThrow(/buffer with snapshot 'persistent' requires user-defined name/);
+  expect(() =>
+    runCapture(newCaptureContext(), () => {
+      state.buffer.f32({ size: 8 }).expose({ snapshot: { live: "transient" } });
+    }),
+  ).not.toThrow();
 });
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1944,6 +1976,19 @@ test("`noiseSource` accepts the documented integer seeds, including 0", () => {
       expect(() => noiseSource({ seed: ok }), `seed: ${ok}`).not.toThrow();
     }
   });
+});
+
+// dsl.md's example: an omitted seed is the declaration's position among every
+// noiseSource, explicit-seed ones included (#255).
+test("`noiseSource` auto seed counts explicit-seed declarations", () => {
+  const ctx = newCaptureContext();
+  runCapture(ctx, () => {
+    noiseSource({ seed: 42 });
+    noiseSource();
+    noiseSource();
+  });
+  const seeds = ctx.declarations.flatMap((d) => (d.kind === "noiseSource" ? [d.seed] : []));
+  expect(seeds).toEqual([42, 2, 3]);
 });
 
 // ─────────────────────────────────────────────────────────────────────────

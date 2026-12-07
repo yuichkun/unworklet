@@ -306,9 +306,16 @@ audioInput<C>({ channels: C, name: string }):  AudioInputHandle<C>
 audioOutput<C>({ channels: C, name: string }): AudioOutputHandle<C>
 ```
 
-- `.ch(c)` → a channel view for any channel index. `.left` / `.right` are
+- `.ch(c)` → a channel view for an integer channel index in
+  `[0, channels - 1]`. Any other `c` is rejected at capture
+  (`audio-channel-out-of-range`), so a loop over channels must stop at the
+  port's own `channels`. — [cite: packages/core/src/dsl/declarations.ts :: `function checkChannel(`]
+- `.left` / `.right` are
   getters present **only when `channels === 2`**; on a non-stereo port they
   throw, pointing you at `.ch(...)`. — [cite: packages/core/src/dsl/declarations.ts :: `function defineStereoOnlyGuards(`]
+- Port names are unique per direction: two `audioInput`s (or two
+  `audioOutput`s) with one name fail at capture
+  (`duplicate-audio-port-name`). An input and an output may share a name. — [cite: packages/core/src/dsl/declarations.ts :: `function checkAudioPortName(`]
 - Input view: `view.at(i) → Node<"f32">`. Output view: `view.at(i).write(v)`.
 - In `.uwk.ts`: `input.left[i]` / `out.ch(c)[i] = v` (index sugar, §2).
 
@@ -321,6 +328,14 @@ param.f32({ default: number; min: number; max: number;
 
 - Chain (order-free): `.named(name)`, `.expose(options)` (§ExposeOptions).
   `param.named("x").f32({…})` ≡ `param.f32({…}).named("x")`.
+- Every param needs a non-empty name, unique within the processor; a missing
+  name fails at capture (`param-missing-name`) and a repeated one fails as
+  `duplicate-param-name`. A param inside a subgraph keeps its own name — the
+  instance name is not prefixed — so a subgraph that declares a param can be
+  instantiated only once per processor. — [cite: packages/core/src/dsl/declarations.ts :: `function checkParamName(`] [cite: packages/core/src/dsl/declarations.ts :: `export function checkParamsNamed(`]
+- `min <= default <= max` with a finite `default`, or capture fails
+  (`illegal-param-range`). An infinite `min` / `max` means no limit: it becomes
+  ±3.4028235e38, the range an `AudioParam` has by default. — [cite: packages/core/src/dsl/declarations.ts :: `function paramRange(`]
 - Read a sample: `param.at(i) → Node<"f32">` (`.uwk.ts`: `param[i]`).
 - The host `AudioParam` is reachable on the main thread as `node.params.<name>` (§5).
 - — [cite: packages/core/src/dsl/declarations.ts :: `export type ParamOptions =`] [cite: packages/core/src/dsl/declarations.ts :: `function makeParam(`] [cite: packages/core/src/dsl/declarations.ts :: `export const param: ParamChain =`]
@@ -359,6 +374,9 @@ state.buffer.f32({ size: number }): Buffer<"f32">
 - `size` is a finite number of at least `1`. A smaller size, `NaN`, `Infinity`,
   or a call without the options object (`state.buffer.f32(100)`) is rejected at
   capture (`illegal-buffer-size`). — [cite: packages/core/src/dsl/declarations.ts :: `if (!Number.isFinite(size) || size < 1) {`]
+- A fractional size, such as `(1116 * ctx.sampleRate) / 44100`, holds
+  `floor(size)` elements; `buffer.size`, the index bounds and snapshots all use
+  that count. — [cite: packages/core/src/dsl/declarations.ts :: `size: Math.floor(size),`]
 - Handle: `.read(i) → Node<T>`, `.write(i, v)`,
   `.readInterpolated(pos: Node<"f32"> | number) → Node<T>` (2-tap), order-free
   `.named(name)` / `.expose(options)`. — [cite: packages/core/src/dsl/declarations.ts :: `function makeBufferHandle<`]
@@ -417,7 +435,9 @@ type ExposeOptions = {
   the type surface `BufferExposeOptions` omits it too) — the publish pipeline is
   scalar-only, so fan values out into scalar state slots to observe a buffer
   live, or read it back via `node.snapshot()`. `snapshot: "persistent"` also
-  requires a user-defined name. — [cite: packages/core/src/dsl/declarations.ts :: `function validateStateDecl(`]
+  requires a user-defined name, and so does a per-profile record that is
+  `"persistent"` in any profile (`{ live: "persistent" }`): snapshots skip
+  unnamed slots, so capture rejects it instead of silently never saving it. — [cite: packages/core/src/dsl/declarations.ts :: `function validateStateDecl(`] [cite: packages/core/src/dsl/declarations.ts :: `function isPersistentInAnyProfile(`]
 - A published slot is read on the main thread as `node.state.<name>` (§5).
 - In `.uwk.ts`, a trailing core state, buffer, or param `.expose(options)`
   accepts a variable or helper-call
@@ -747,6 +767,10 @@ instantiate(subgraph, ...args, options?: { name?: string }): methods
   construct it explicitly: `instantiate(onepole, f32(0.2))`. A bare `number` or
   `boolean` there is a type error. A plain-`number` config arg, such as
   `(sr: number) => …`, takes a number. — [cite: packages/core/src/processor.ts :: `...rest: [...Args, CreateSubgraphOptions?]`]
+- A trailing `{ name }` object is the instance options only when it comes
+  after every parameter the subgraph lambda declares, defaulted ones included:
+  for `(config = { name: "d" }) => …`, `instantiate(sg, { name: "x" })` passes
+  `{ name: "x" }` as `config`. — [cite: packages/core/src/processor.ts :: `function declaredParamCount(`]
 - An instance with a named / persistent / published internal slot **must** be
   given an explicit `{ name }` (snapshot-path stability). — [cite: packages/core/src/processor.ts :: `if (instanceName === undefined) {`]
 
@@ -762,8 +786,8 @@ Declares a private xorshift32 PRNG. Instantiated in declaration scope like `stat
 
 ```ts
 const n = noiseSource({ seed: 42 }); // pin the output byte-for-byte
-const nL = noiseSource(); // omit seed → framework auto-assigns 1
-const nR = noiseSource(); // 2 (per declaration order, decorrelated from nL)
+const nL = noiseSource(); // omit seed → auto seed 2 (it is the 2nd noiseSource)
+const nR = noiseSource(); // auto seed 3, decorrelated from nL
 
 process(() => {
   forSample((i) => {
@@ -773,7 +797,7 @@ process(() => {
 });
 ```
 
-- **`seed` (optional, compile-time integer)**: pin the output for golden-snapshot tests / preset reproducibility. Omit it to have the framework auto-assign per declaration order (1, 2, 3, …), so two `noiseSource()` declarations in the same processor decorrelate without you picking values.
+- **`seed` (optional, compile-time integer)**: pin the output for golden-snapshot tests / preset reproducibility. Omit it to have the framework auto-assign the declaration's position: the Nth `noiseSource` declared in the processor gets seed N (1, 2, 3, …). Every declaration counts, including ones with an explicit seed and ones inside instantiated subgraphs, so two `noiseSource()` declarations decorrelate without you picking values. An auto seed does not avoid explicit ones: `noiseSource({ seed: 2 })` followed by `noiseSource()` gives both seed 2 and the same stream. When you mix the two forms, give every `noiseSource` an explicit, distinct seed. — [cite: packages/core/src/dsl/declarations.ts :: `const seed = options?.seed ?? idx + 1;`]
 - `seed === 0` is silently substituted with a sentinel (xorshift32 locks at zero — the framework prevents the trap).
 - Each `.next()` call advances the internal state; hold a sample in a local (`const s = n.next()`) if you need to reuse it in multiple places within one iteration.
 - The internal seed is framework-managed (private slot allocated at graph capture); no user-visible state.

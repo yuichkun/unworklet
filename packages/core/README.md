@@ -140,7 +140,8 @@ values out into scalar slots to observe a buffer live. A named scalar `state` is
 **persistent by default** — captured in `node.snapshot()` and offline
 `result.state`; pass `snapshot: "transient"` to opt a named slot out. Buffers are
 the reverse (transient unless `snapshot: "persistent"`). Naming is required for
-`publish`/`persistent`.
+`publish`/`persistent`, including a per-profile `snapshot` that is
+`"persistent"` in any profile.
 
 ### Read / write (the part most often guessed wrong)
 

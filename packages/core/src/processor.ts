@@ -26,6 +26,7 @@ import {
   runCapture,
 } from "./compile/capture.ts";
 import { DEFAULT_RENDER_QUANTUM_SIZE } from "./dsl/constants.ts";
+import { checkParamsNamed } from "./dsl/declarations.ts";
 import { makeWorkletNamespace } from "./worklet.ts";
 import { schemaHash } from "./compile/schemaHash.ts";
 
@@ -63,6 +64,7 @@ export function captureProcessor(
   runCapture(captureCtx, () => {
     compiledBody.process();
   });
+  checkParamsNamed(captureCtx.declarations);
   return finalize(captureCtx);
 }
 
@@ -116,6 +118,115 @@ export type CreateSubgraphOptions = {
   name?: string;
 };
 
+/**
+ * The number of parameters `fn` declares, including defaulted ones, which
+ * `Function.length` stops counting at. Scans the parameter list of the source
+ * text for top-level commas, skipping strings, template literals, regular
+ * expressions, comments and nested brackets. A rest parameter takes any number
+ * of args, so it counts as `fn.length` — the args before it.
+ */
+function declaredParamCount(fn: (...args: never[]) => unknown): number {
+  const src = Function.prototype.toString.call(fn);
+  const open = src.indexOf("(");
+  const arrow = src.indexOf("=>");
+  // `x => …` has no parenthesized list before its arrow.
+  if (open === -1 || (arrow !== -1 && arrow < open)) return Math.max(fn.length, 1);
+  let depth = 0;
+  let count = 0;
+  let pending = false;
+  let prev = "(";
+  for (let i = open + 1; i < src.length; i++) {
+    const ch = src[i]!;
+    const end = skipLiteral(src, i, prev);
+    if (end !== undefined) {
+      // A comment separates tokens; every other literal is part of a parameter.
+      if (!isComment(src, i)) {
+        pending = true;
+        prev = "a";
+      }
+      i = end;
+      continue;
+    }
+    if (/\s/.test(ch)) continue;
+    prev = ch;
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth++;
+      pending = true;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      if (depth === 0) break;
+      depth--;
+    } else if (depth === 0 && ch === ",") {
+      count++;
+      pending = false;
+    } else if (depth === 0 && ch === "." && src.startsWith("...", i)) {
+      return fn.length;
+    } else {
+      pending = true;
+    }
+  }
+  return Math.max(fn.length, count + (pending ? 1 : 0));
+}
+
+function isComment(src: string, i: number): boolean {
+  return src[i] === "/" && (src[i + 1] === "/" || src[i + 1] === "*");
+}
+
+/**
+ * If a string, template literal, regular expression or comment opens at `i`,
+ * the index of its last character (clamped to the end of `src`); otherwise
+ * undefined. `prev` is the last significant character before `i`: a `/` after
+ * an operand (`)`, `]`, an identifier or number) is division, anywhere else it
+ * opens a regular expression.
+ */
+function skipLiteral(src: string, i: number, prev: string): number | undefined {
+  const ch = src[i];
+  if (ch === '"' || ch === "'" || ch === "`") return skipString(src, i);
+  if (ch !== "/") return undefined;
+  if (src[i + 1] === "/") return `${src}\n`.indexOf("\n", i);
+  if (src[i + 1] === "*") return `${src}*/`.indexOf("*/", i + 2) + 1;
+  if (/[\w$)\]]/.test(prev)) return undefined;
+  let inClass = false;
+  for (let j = i + 1; j < src.length; j++) {
+    const c = src[j];
+    if (c === "\\") j++;
+    else if (c === "[") inClass = true;
+    else if (c === "]") inClass = false;
+    else if (c === "/" && !inClass) return j;
+  }
+  return src.length;
+}
+
+/**
+ * Index of the quote that closes the string or template literal opening at
+ * `start` (clamped to the end of `src`).
+ */
+function skipString(src: string, start: number): number {
+  const quote = src[start];
+  for (let i = start + 1; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "\\") i++;
+    else if (ch === quote) return i;
+    else if (quote === "`" && ch === "$" && src[i + 1] === "{") {
+      // Skip the interpolation, which may itself hold literals and braces.
+      let depth = 0;
+      let prev = "{";
+      for (i += 1; i < src.length; i++) {
+        const c = src[i]!;
+        const end = skipLiteral(src, i, prev);
+        if (end !== undefined) {
+          if (!isComment(src, i)) prev = "a";
+          i = end;
+        } else if (!/\s/.test(c)) {
+          prev = c;
+          if (c === "{") depth++;
+          else if (c === "}" && --depth === 0) break;
+        }
+      }
+    }
+  }
+  return src.length;
+}
+
 // Treat a trailing argument as instantiate options only when it is a plain
 // object whose sole key is `name` — this distinguishes it from a lambda arg that
 // is a Node, an array, or a multi-key object.
@@ -157,14 +268,15 @@ export function instantiate<Args extends unknown[], Methods>(
   let instanceName: string | undefined;
   const last = rest[rest.length - 1];
   // Treat the trailing argument as options only when it has the options shape
-  // ({name} only) AND the number of rest args exceeds the lambda's arity.
+  // ({name} only) AND the number of rest args exceeds the parameters the lambda
+  // declares (defaulted ones included).
   // Otherwise, for a subgraph whose outer lambda takes a {name}-shaped config,
   // instantiate(sg, {name:"osc"}) would have its object misread as options:
   // the type binds it to the lambda arg, but at runtime it gets sliced off and
-  // the body sees undefined (= a "types ⟺ runtime" violation). Treating only the
-  // arity-exceeding trailing arg as options matches TS's `[...Args, options?]`
-  // tuple interpretation.
-  if (rest.length > 0 && isCreateSubgraphOptions(last) && rest.length > body.length) {
+  // the body sees undefined or its default (= a "types ⟺ runtime" violation).
+  // Treating only a trailing arg past the declared parameters as options matches
+  // TS's `[...Args, options?]` tuple interpretation.
+  if (rest.length > 0 && isCreateSubgraphOptions(last) && rest.length > declaredParamCount(body)) {
     instanceName = last.name;
     args = rest.slice(0, -1);
   }

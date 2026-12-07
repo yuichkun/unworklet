@@ -34,7 +34,8 @@ export type EmitWorkletModuleOptions = {
  * Serialize a JSON-shaped value to a JS object-literal string. Identical to
  * `JSON.stringify` for every value EXCEPT `bigint`, which it renders as a native
  * BigInt literal (`0n`) so an `i64` state's `initial` survives as a real BigInt
- * in the worklet realm — `JSON.stringify` throws outright on a `bigint`.
+ * in the worklet realm — `JSON.stringify` throws outright on a `bigint` — and
+ * `NaN`, `±Infinity` and `-0`, which it writes as JavaScript keeps them.
  */
 export function serializeMetaToJs(value: unknown): string {
   if (typeof value === "bigint") return `${value}n`;
@@ -52,6 +53,11 @@ export function serializeMetaToJs(value: unknown): string {
       .filter(([, v]) => v !== undefined && typeof v !== "function" && typeof v !== "symbol")
       .map(([k, v]) => `${JSON.stringify(k)}:${serializeMetaToJs(v)}`)
       .join(",")}}`;
+  }
+  // The literal is JavaScript, not JSON: write the numbers JSON turns into
+  // `null` or `0` as themselves.
+  if (typeof value === "number" && (!Number.isFinite(value) || Object.is(value, -0))) {
+    return Object.is(value, -0) ? "-0" : String(value);
   }
   return JSON.stringify(value);
 }

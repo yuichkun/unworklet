@@ -28,6 +28,35 @@ This project is pre-1.0: the minor is the breaking-change axis, matching npm's
   buffer of size `undefined`; write `state.buffer.f32({ size: 100 })`. A
   fractional size of at least 1 still holds `floor(size)` elements.
 
+- **Graph capture rejects param declarations the browser refuses.** A param
+  without a name or with an empty name (stable ID `param-missing-name`), two
+  params with one name (`duplicate-param-name`), and a `default` outside
+  `[min, max]`, a non-finite `default`, a `NaN` bound or `min > max`
+  (`illegal-param-range`) used to build and render offline, then made
+  `createNode` fail with an unrelated "node name is not defined" error. Name
+  every param once with `.named("x")`, and keep `default` inside the range. A
+  subgraph that declares a param now fails on its second `instantiate`,
+  because the param does not take the instance name; declare the param in the
+  processor and pass it to the subgraph instead. An infinite `min` / `max`
+  still builds: it becomes ±3.4028235e38, the widest AudioParam range, where
+  the worklet module used to write it as `0`.
+
+- **Graph capture rejects two audio ports of one direction with one name**
+  (stable ID `duplicate-audio-port-name`). Both ports shared one I/O region, so
+  one port's audio was lost. Give each `audioInput` and each `audioOutput` its
+  own name; an input and an output may still share one.
+
+- **`.ch(c)` rejects a channel outside the port's declared channels** (stable
+  ID `audio-channel-out-of-range`). Such a channel read or wrote the next
+  port's audio, or trapped with "memory access out of bounds". Loop up to the
+  port's `channels`, or declare the port with the channels you use.
+
+- **A per-profile `snapshot` that is `"persistent"` in any profile requires a
+  user-defined name**, like `snapshot: "persistent"` already did. An unnamed
+  `state` or buffer with `.expose({ snapshot: { live: "persistent" } })` used to
+  build, then was silently left out of every snapshot. Name the slot with
+  `.named("x")` or `.expose({ name: "x", snapshot: { … } })`.
+
 - **`renderOffline` rejects schedule entries it cannot deliver.** A message or
   event whose name matches no declaration, a non-integer `atQuantum`, and a
   sysex event longer than its port's limit throw before the first quantum,
