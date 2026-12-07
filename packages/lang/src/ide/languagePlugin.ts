@@ -44,10 +44,13 @@ export function createUwkLanguagePlugin(
     getLanguageId(scriptId) {
       return isUwkScript(scriptId) ? UWK_LANGUAGE_ID : undefined;
     },
-    createVirtualCode(_scriptId, languageId, snapshot) {
+    createVirtualCode(scriptId, languageId, snapshot) {
       if (languageId !== UWK_LANGUAGE_ID) return undefined;
       const source = snapshot.getText(0, snapshot.getLength());
-      const { code, mappings } = generateVirtualCode(source, { snapshot: options.snapshot });
+      const { code, mappings } = generateVirtualCode(source, {
+        snapshot: options.snapshot,
+        sourcePath: scriptId,
+      });
       return {
         id: "main",
         languageId: "typescript",

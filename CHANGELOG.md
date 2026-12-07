@@ -60,6 +60,17 @@ This project is pre-1.0: the minor is the breaking-change axis, matching npm's
   frequency needs at least one full cycle in the channel; 0 Hz still reads the
   absolute mean.
 
+- **`unworklet-tsc` and the editor plugin keep the `.uwk.ts` authoring names
+  out of your other files.** They added the ambient `.d.ts` to the whole
+  program, so `ctx`, `out`, `max`, `mul`, `Node` and the rest resolved in every
+  `.ts` and `.processor.ts`, and a missing import there passed the typecheck
+  and failed at runtime with a `ReferenceError`. Each `.uwk.ts` now declares
+  those names for itself. `unworklet-tsc` also stops forcing
+  `skipLibCheck: true`, which existed only for that ambient: your own setting
+  applies, as under `tsc`. Import what a `.ts` file uses from
+  `@unworklet/core`, and set `skipLibCheck: true` yourself if your
+  dependencies' `.d.ts` files do not check.
+
 ### Added
 
 - `renderOffline` result `diagnostics` reports `undeliveredEvents`,

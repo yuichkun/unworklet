@@ -9,9 +9,9 @@
  * This exercises the parts the in-process language-service tests cannot — tsserver
  * plugin RESOLUTION (which uses a legacy resolver that ignores `exports` and
  * `.cjs`, so the plugin must ship as `typescript-plugin/index.js` + a CommonJS
- * `package.json`) and ambient INCLUSION (a `node_modules` `.d.ts` only loads via
- * `files`, never `include`). Both broke the editor while the in-process tests
- * stayed green, which is why this lives here.
+ * `package.json`) and what the plugin adds to the real project (the `.uwk.ts`
+ * authoring names must reach no other file). Resolution broke the editor while
+ * the in-process tests stayed green, which is why this lives here.
  */
 
 import { spawn, type ChildProcessByStdio } from "node:child_process";
@@ -85,6 +85,13 @@ process(() => {
     out.ch(0)[i] = lpf.tick(input.ch(0)[i]);
   });
 });`;
+
+// A plain main-thread module: none of these names is declared or imported, so
+// they must be errors exactly as plain `tsc` reports them.
+const PLAIN_TS = `export function delaySamples(): number {
+  return Math.round(ctx.sampleRate * 0.25);
+}
+export const louder = max(1, 2);`;
 
 let dir: string;
 
@@ -176,8 +183,7 @@ beforeAll(async () => {
   );
 
   // A throwaway consumer project: node_modules symlinks to the real packages and a
-  // tsconfig that registers ONLY the plugin (no `files`). The plugin auto-injects
-  // the shipped ambient `.d.ts`, so `plugins` is the entire setup.
+  // tsconfig that registers ONLY the plugin (no `files`): `plugins` is the entire setup.
   dir = mkdtempSync(path.join(tmpdir(), "uwk-tsserver-"));
   mkdirSync(path.join(dir, "node_modules/@unworklet"), { recursive: true });
   symlinkSync(LANG, path.join(dir, "node_modules/@unworklet/lang"));
@@ -206,6 +212,7 @@ beforeAll(async () => {
   writeFileSync(path.join(dir, "lib-subgraph.uwk.ts"), LIB_SUBGRAPH);
   writeFileSync(path.join(dir, "subgraph-consumer.uwk.ts"), SUBGRAPH_CONSUMER);
   writeFileSync(path.join(dir, "colliding-helpers.uwk.ts"), COLLIDING_HELPERS);
+  writeFileSync(path.join(dir, "plain.ts"), PLAIN_TS);
 });
 
 afterAll(() => {
@@ -322,6 +329,32 @@ test("a Node<T> annotation type-checks under a DOM lib (lib.dom Node must not sh
       diags = r.body ?? [];
     }
     expect(diags).toEqual([]); // `Node<"f32">` is generic — no "Node is not generic"
+  } finally {
+    server.dispose();
+  }
+});
+
+test("a plain .ts file next to .uwk.ts files does not see their authoring names", async () => {
+  const server = new TsServer(dir);
+  try {
+    const uwk = path.join(dir, "valid.uwk.ts");
+    const file = path.join(dir, "plain.ts");
+    server.notify("open", { file: uwk, fileContent: VALID, scriptKindName: "TS" });
+    server.notify("open", { file, fileContent: PLAIN_TS, scriptKindName: "TS" });
+    // Wait for the plugin to attach (the .uwk.ts sugar errors clear) so the
+    // plain file is checked in the project the plugin has decorated.
+    let uwkDiags: Diag[] = [{ text: "pending" }];
+    for (let i = 0; i < 20 && uwkDiags.length > 0; i++) {
+      await sleep(500);
+      const r = await server.request<Diag[]>("semanticDiagnosticsSync", { file: uwk });
+      uwkDiags = r.body ?? [];
+    }
+    expect(uwkDiags).toEqual([]);
+    const r = await server.request<Diag[]>("semanticDiagnosticsSync", { file });
+    expect((r.body ?? []).map((d) => d.text)).toEqual([
+      "Cannot find name 'ctx'.",
+      "Cannot find name 'max'.",
+    ]);
   } finally {
     server.dispose();
   }

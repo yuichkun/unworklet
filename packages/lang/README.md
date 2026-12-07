@@ -95,9 +95,10 @@ writes use the index-assignment form above. `number op number` (e.g.
 `.uwk.ts` is syntactically TypeScript, so any editor highlights it and navigates
 it with zero setup. To make the **sugar type-check** — no red squiggles on
 `a * b`, no `// @ts-nocheck` — add the TypeScript-server plugin to your
-`tsconfig.json`. That single entry is the whole setup: the plugin auto-injects the
-shipped ambient `.d.ts` (it declares `audioInput` / `state` / `process` / `input` /
-`out` / `$prev` … as globals), so there is no `files` or `types` entry to add.
+`tsconfig.json`. That single entry is the whole setup: the plugin declares
+`audioInput` / `state` / `process` / `input` / `out` / `$prev` … inside each
+`.uwk.ts` itself, so there is no `files` or `types` entry to add, and your other
+`.ts` files do not see those names.
 
 ```jsonc
 {

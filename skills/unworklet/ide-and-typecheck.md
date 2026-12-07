@@ -159,17 +159,27 @@ Ad-hoc: `unworklet-tsc --noEmit`.
 - **`.uwk.ts` files** get their sugar type-checked instead of being flagged as raw TS — plain
   `tsc` fails on the sugar (e.g. `a * b` on two `Node`s).
   [cite: packages/lang/src/unworklet-tsc.ts :: `return { languagePlugins: [createUwkLanguagePlugin(ts)] };`]
+- **Sugar over a subgraph imported from a sibling `.uwk.ts`** (`v.tick() * 2`) type-checks: the
+  checker resolves the file's relative imports from its real path, as the build does.
+  [cite: packages/lang/src/unworklet-tsc.test.ts :: `test("sugar over a subgraph imported from a sibling .uwk.ts type-checks"`]
+- **Explicitly importing an authoring name** (`import type { Node }` / `import { event }` from
+  `@unworklet/core`) is fine — the import wins over the built-in declaration — and a bare `Node`
+  means `Node<ScalarType>`, as the build reads it.
+  [cite: packages/lang/src/unworklet-tsc.test.ts :: `test("explicit imports of authoring names and a bare Node type-check as the build accepts them"`]
 - **Self-seeds `.unworklet/`** — before it hands anything to tsc, `unworklet-tsc` calls
   `seedUnworkletDir` on the directory of the tsconfig being checked — the `--project` /
   `-p` target, falling back to the one found from the cwd — which writes `.unworklet/tsconfig.json` (and an empty
   `worklets.d.ts` if none exists yet). Safe as the first command on a fresh clone: no prior
   `vite dev` / `vite build` needed. The seed is idempotent — a later Vite run overwrites the
   same tsconfig content and fills in `worklets.d.ts`. [cite: packages/lang/src/unworklet-tsc.ts :: `seedUnworkletDir(projectDir);`]
-- Internally forces **`skipLibCheck: true`** so the injected authoring globals
-  (`Node` / `event` / `process`) don't collide with `lib.dom` / `@types/node` as `Duplicate
-identifier`. Your `.uwk.ts` / `.ts` stay fully checked; only `.d.ts` lib/`@types` conflicts are
-  skipped.
-  [cite: packages/lang/src/unworklet-tsc.ts :: `options.options.skipLibCheck = true;`]
+- **The `.uwk.ts` authoring names stay in `.uwk.ts` files.** Each `.uwk.ts` gets its own
+  module-local copies of `audioInput` / `state` / `mul` / `ctx` / `out` / … (minus any name the
+  file declares or imports itself), so a `.ts` / `.processor.ts` that uses `max` or `ctx`
+  without importing it is a `Cannot find name` error, as under `tsc`. Because nothing is added
+  as a global, the authoring names (`Node` / `event` / `process`) never collide with
+  `lib.dom` / `@types/node`, whatever your `skipLibCheck`.
+  [cite: packages/lang/src/ide/virtualCode.ts :: `const AMBIENT_DECLARATIONS:`]
+  [cite: packages/lang/src/unworklet-tsc.test.ts :: `test("plain .ts and .processor.ts files are checked as tsc checks them, without the .uwk.ts names"`]
 
 ### tsconfig requirement
 
@@ -181,8 +191,8 @@ or without the editor's `plugins` entry; the CLI injects the language plugin its
 ### Verified behavior (run against the shipped `dist` bin)
 
 - Valid `.uwk.ts` sugar → empty output, exit `0`. [cite: packages/lang/src/unworklet-tsc.test.ts :: `test("unworklet-tsc type-checks valid .uwk.ts sugar and exits 0"`]
-- Real DOM + `@types/node` app with `skipLibCheck: false` → still passes (injected globals must
-  not fail the build). [cite: packages/lang/src/unworklet-tsc.test.ts :: `test("unworklet-tsc passes on a real DOM + @types/node app with skipLibCheck off (the injected ambient globals must not fail the build)"`]
+- Real DOM + `@types/node` app with `skipLibCheck: false` → still passes (the authoring names
+  must not collide with platform globals). [cite: packages/lang/src/unworklet-tsc.test.ts :: `test("unworklet-tsc passes on a real DOM + @types/node app with skipLibCheck off (the authoring names must not collide with platform globals)"`]
 - Real type error (a `bool` `Node` written to an `f32` output) → exit non-zero; the error names
   `Node<"bool">` / `Node<"f32">`, mapped onto the author's `check.uwk.ts` (not a virtual file).
   [cite: packages/lang/src/unworklet-tsc.test.ts :: `test("unworklet-tsc reports a .uwk.ts type error, mapped to the source, and exits non-zero"`]
@@ -192,7 +202,7 @@ or without the editor's `plugins` entry; the CLI injects the language plugin its
 `unworklet-tsc` registers the extra extension `[".uwk.ts"]` only. `?worklet` is a bundler import
 query handled by `@unworklet/unplugin`, not this CLI. A `.processor.ts` imported with `?worklet`
 is plain `.ts` and is checked as `tsc` would.
-[cite: packages/lang/src/unworklet-tsc.ts :: `runTsc(tscPath, [".uwk.ts"], (ts, options) => {`]
+[cite: packages/lang/src/unworklet-tsc.ts :: `runTsc(tscPath, [".uwk.ts"], (ts) => {`]
 
 ---
 
