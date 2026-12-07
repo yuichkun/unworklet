@@ -428,6 +428,56 @@ test("the compile worker module serves the processor export the ?worklet load re
   expect(code).toContain("serveCompileRequests(__unworkletProcessor, { workletRuntime });");
   // A revision query does not change the module.
   expect(await load.call(ctx, `${workerId}?v=0123abcd`)).toBe(code);
+  // The build module carries no HMR wiring.
+  expect(code).not.toContain("import.meta.hot");
+});
+
+test("the dev compile worker module accepts processor updates so HMR never dead-ends (issue #240)", async () => {
+  // The dev compile worker imports the processor source, so it is one of the
+  // source's importers in Vite's client module graph. Without an accept for that
+  // import, every processor / helper edit dead-ends there and Vite full-reloads
+  // the page instead of updating the `?worklet` import.
+  const plugin = unworklet();
+  await (plugin.configResolved as unknown as ConfigResolvedFn).call(null, {
+    command: "serve",
+    root: "/",
+    base: "/",
+  });
+  (plugin.resolveId as unknown as ResolveIdFn).call(
+    null,
+    `${FIXTURE_GAIN_PATH}?worklet`,
+    undefined,
+    {
+      isEntry: false,
+    },
+  );
+  const load = plugin.load as unknown as LoadFn;
+  const ctx = makeMockEmitContext();
+  await load.call(ctx, `${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`);
+  const code = (await load.call(
+    ctx,
+    `\0unworklet-compile-worker:${FIXTURE_GAIN_PATH}?v=0123abcd`,
+  )) as string;
+  expect(code).toContain("serveCompileRequests(__unworkletProcessor, { workletRuntime });");
+  expect(code).toContain(
+    `if (import.meta.hot) import.meta.hot.accept(${JSON.stringify(FIXTURE_GAIN_PATH)}, () => {});`,
+  );
+});
+
+test("reloading a processor keeps its emitted chunk names", async () => {
+  // Only a *different* source with the same base name gets a disambiguated
+  // name (issue #239); the same source loaded again keeps its own.
+  const load = unworklet().load as unknown as LoadFn;
+  const ctx = makeMockEmitContext();
+  await load.call(ctx, `${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`);
+  await load.call(ctx, `${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`);
+  const names = ctx.calls.filter((c) => c.type === "chunk").map((c) => c.name);
+  expect(names).toEqual([
+    "01-stereo-gain.worklet",
+    "01-stereo-gain.compile-worker",
+    "01-stereo-gain.worklet",
+    "01-stereo-gain.compile-worker",
+  ]);
 });
 
 test("resolveId keeps compile worker ids as they are", () => {
@@ -1897,6 +1947,37 @@ test("the panel iframe is served the page's COEP so a cross-origin-isolated app 
     (r) => r.headers["Cross-Origin-Embedder-Policy"] !== undefined,
   );
   expect(appCoep).toHaveLength(0);
+});
+
+test("the panel mirrors an app COEP written in lowercase", async () => {
+  const plugin = unworklet();
+  const configHook = plugin.configResolved as unknown as (
+    this: unknown,
+    config: {
+      command: string;
+      root: string;
+      base: string;
+      server?: { headers?: Record<string, string> };
+    },
+  ) => Promise<void>;
+  await configHook.call(null, {
+    command: "serve",
+    root: "/",
+    base: "/",
+    server: { headers: { "cross-origin-embedder-policy": "require-corp" } },
+  });
+  const server = makeServerStub();
+  (plugin.configureServer as unknown as ConfigureServerFn).call(null, server);
+  const coeps = server.__registered.flatMap((mw) => {
+    const headers: Record<string, string> = {};
+    mw(
+      { url: "/__unworklet/" },
+      { ...makeResponseStub(), setHeader: (k, v) => void (headers[k] = v) },
+      () => {},
+    );
+    return headers["Cross-Origin-Embedder-Policy"] ? [headers["Cross-Origin-Embedder-Policy"]] : [];
+  });
+  expect(coeps).toEqual(["require-corp"]);
 });
 
 test("no panel-COEP middleware is registered when the page has no COEP", async () => {

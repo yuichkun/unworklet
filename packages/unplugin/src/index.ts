@@ -243,12 +243,12 @@ const computeProcessorName = (
   absSourcePath: string,
   revisionHash: string,
 ): string => {
-  const srcSuffix = createHash("sha256")
-    .update(absSourcePath)
-    .digest("hex")
-    .slice(0, PROCESSOR_NAME_HASH_LEN);
-  return `${exportName}__${srcSuffix}__${revisionHash}`;
+  return `${exportName}__${sourcePathHash(absSourcePath)}__${revisionHash}`;
 };
+
+/** A short, stable hash of a processor's absolute source path. */
+const sourcePathHash = (absSourcePath: string): string =>
+  createHash("sha256").update(absSourcePath).digest("hex").slice(0, PROCESSOR_NAME_HASH_LEN);
 
 // A separate graph owns every relative helper evaluation. External packages keep
 // their native identity; changing only the entry's URL cannot refresh helpers
@@ -491,14 +491,23 @@ const COMPILE_WORKER_PREFIX = "\0unworklet-compile-worker:";
 /**
  * The compile worker's module: it serves compile requests for the processor the
  * `?worklet` import names, with the inline worklet runtime of the installed core.
+ *
+ * In dev the module accepts updates of the processor source it imports. The
+ * worker serves a single compile and is terminated, and a new revision gets a
+ * new `?v=` URL, so there is nothing to update in place; without the accept the
+ * module is an HMR dead end for every processor / helper edit, and Vite turns
+ * the `?worklet` update into a full page reload (issue #240).
  */
-const emitCompileWorkerModule = (sourcePath: string, exportName: string): string =>
+const emitCompileWorkerModule = (sourcePath: string, exportName: string, dev: boolean): string =>
   [
     `import { ${exportName} as __unworkletProcessor } from ${JSON.stringify(sourcePath)};`,
     `import workletRuntime from "@unworklet/core/worklet-runtime";`,
     `import { serveCompileRequests } from "@unworklet/core/compile-worker";`,
     ``,
     `serveCompileRequests(__unworkletProcessor, { workletRuntime });`,
+    ...(dev
+      ? [`if (import.meta.hot) import.meta.hot.accept(${JSON.stringify(sourcePath)}, () => {});`]
+      : []),
     ``,
   ].join("\n");
 const WORKLET_QUERY_PARAM = "worklet";
@@ -637,6 +646,29 @@ const assetBaseName = (sourcePath: string): string => {
   if (base.endsWith(".processor")) base = base.slice(0, -".processor".length);
   if (base.endsWith(".uwk")) base = base.slice(0, -".uwk".length);
   return base;
+};
+
+/** A header's value, looked up case-insensitively (HTTP header names are). */
+const headerValue = (headers: Record<string, string>, name: string): string | undefined => {
+  const lower = name.toLowerCase();
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === lower);
+  return key === undefined ? undefined : headers[key];
+};
+
+const ISOLATION_HEADERS: ReadonlyArray<readonly [string, string]> = [
+  ["Cross-Origin-Opener-Policy", "same-origin"],
+  ["Cross-Origin-Embedder-Policy", "credentialless"],
+];
+
+/**
+ * The default COOP/COEP an app's own headers leave unset, or `undefined` when it
+ * set both. Existing headers are matched case-insensitively and never replaced.
+ */
+const missingIsolationHeaders = (
+  appHeaders: Record<string, string> = {},
+): Record<string, string> | undefined => {
+  const missing = ISOLATION_HEADERS.filter(([name]) => headerValue(appHeaders, name) === undefined);
+  return missing.length > 0 ? Object.fromEntries(missing) : undefined;
 };
 
 const compileBuildProcessor = async (sourcePath: string) => {
@@ -838,6 +870,20 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
   };
   const findSnapshot = (sourcePath: string, hash: string): CompileSnapshot | undefined =>
     snapshotsBySource.get(sourcePath)?.find((s) => s.hash === hash);
+  // Emitted asset / chunk base name of each `?worklet` source. Rolldown hands
+  // back one reference for two chunks emitted under the same `name`, so two
+  // processors sharing a file name (`reverb/index.uwk.ts`, `delay/index.uwk.ts`)
+  // would both point at one worklet chunk and one compile worker (issue #239).
+  // A source whose base name another source already holds gets its path hash
+  // appended; a source keeps its name for the plugin's lifetime.
+  const baseNameOwners = new Map<string, string>();
+  const uniqueAssetBaseName = (sourcePath: string): string => {
+    const base = assetBaseName(sourcePath);
+    const owner = baseNameOwners.get(base);
+    if (owner === undefined) baseNameOwners.set(base, sourcePath);
+    if (owner === undefined || owner === sourcePath) return base;
+    return `${base}-${sourcePathHash(sourcePath)}`;
+  };
   const buildProcessors = new Map<string, ReturnType<typeof compileBuildProcessor>>();
   const loadBuildProcessor = (sourcePath: string): ReturnType<typeof compileBuildProcessor> => {
     let pending = buildProcessors.get(sourcePath);
@@ -898,19 +944,21 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
       // headers, so SAB works the same when iterating and when checking the build;
       // production headers stay the app server's job. `mergeConfig` would let a
       // plugin override the app's config, so set only the headers the app left
-      // unset and never clobber an app's own COOP/COEP.
-      const appHeaders =
-        (userConfig as { server?: { headers?: Record<string, string> } }).server?.headers ?? {};
-      const headers: Record<string, string> = {};
-      if (!("Cross-Origin-Opener-Policy" in appHeaders)) {
-        headers["Cross-Origin-Opener-Policy"] = "same-origin";
-      }
-      if (!("Cross-Origin-Embedder-Policy" in appHeaders)) {
-        headers["Cross-Origin-Embedder-Policy"] = "credentialless";
-      }
-      return Object.keys(headers).length > 0
-        ? { ...gates, server: { headers }, preview: { headers } }
-        : gates;
+      // unset (header names are case-insensitive) and never clobber an app's own
+      // COOP/COEP. Vite resolves `preview.headers ?? server.headers`, so preview
+      // is only filled when the app set preview headers itself; otherwise it
+      // inherits the dev headers — the app's own plus the ones filled here.
+      const app = userConfig as {
+        server?: { headers?: Record<string, string> };
+        preview?: { headers?: Record<string, string> };
+      };
+      const server = missingIsolationHeaders(app.server?.headers);
+      const preview = app.preview?.headers && missingIsolationHeaders(app.preview.headers);
+      return {
+        ...gates,
+        ...(server && { server: { headers: server } }),
+        ...(preview && { preview: { headers: preview } }),
+      };
     },
     configResolved(config) {
       isServe = config.command === "serve";
@@ -941,7 +989,7 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
       // the panel needs no COEP.
       const resolvedHeaders =
         (config as { server?: { headers?: Record<string, string> } }).server?.headers ?? {};
-      pageCoep = resolvedHeaders["Cross-Origin-Embedder-Policy"];
+      pageCoep = headerValue(resolvedHeaders, "Cross-Origin-Embedder-Policy");
       if (!isServe) {
         workletWitness.clear();
         return writeWorkletsWitness();
@@ -1724,7 +1772,7 @@ ensureClient();
         if (exportName === undefined || (isServe && !allowedSources.has(sourcePath))) {
           return null;
         }
-        return emitCompileWorkerModule(sourcePath, exportName);
+        return emitCompileWorkerModule(sourcePath, exportName, isServe);
       }
       if (id.startsWith(WORKLET_ENTRY_PREFIX)) {
         // The id can arrive with a `?v=<hash>` revision query in dev (=
@@ -1803,7 +1851,7 @@ ensureClient();
       workletWitness.set(sourcePath, processor.worklet);
       await writeWorkletsWitness();
 
-      const baseName = assetBaseName(sourcePath);
+      const baseName = uniqueAssetBaseName(sourcePath);
 
       let moduleUrlExpr: string;
       let wasmUrlExpr: string;
