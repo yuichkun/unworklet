@@ -272,7 +272,7 @@ const r = await renderOffline(distortion, {
   params: { drive: [8] },
 });
 expectNoNaN(r);
-expectStable(r); // finite, no runaway DC / clipping
+expectStable(r); // finite, nothing scrubbed (no runaway); level-agnostic
 ```
 
 ## DevTools

@@ -21,7 +21,7 @@ Cite `packages/test/package.json` (exports `.` + `./extend`), `packages/offline/
   bit-exact; an integer `bitDepth` (`"8"` / `"16"` / `"24"` / `"32"`) stores
   `sample × 2^(bits − 1)`, rounded and clamped (8-bit unsigned around 128), the
   scale `expectAudioMatchesGolden` divides by. `decodeWav` returns integer PCM as
-  the stored integers. ([cite: packages/offline/src/encodeWav.ts :: `function toIntegerPcm(`])
+  the stored integers and float PCM (including `WAVE_FORMAT_EXTENSIBLE` IEEE float) as its values. ([cite: packages/offline/src/encodeWav.ts :: `function toIntegerPcm(`])
 - `@unworklet/test` → all plain matchers + `sine` / `midi` / etc. helpers.
 - `@unworklet/test/extend` → side-effect import; registers the 19 chain matchers via `expect.extend`.
 - `@unworklet/test` peer-deps `vitest@^3 || ^4` and `@unworklet/core` (it imports `expect` from `vitest`).
@@ -78,8 +78,8 @@ function renderOffline<C>(
 
 `RenderOfflineConfig`:
 
-- `sampleRate: number`
-- `duration: number` — seconds; rounded UP to a whole number of render quanta.
+- `sampleRate: number` — finite and > 0, else `renderOffline` throws `TypeError`.
+- `duration: number` — seconds, finite and ≥ 0 (else `TypeError`); rounded UP to a whole number of render quanta. ([cite: packages/offline/src/index.ts :: `renderOffline duration must be a finite number`])
 - `renderQuantumSize?: number` — samples per `process()` call (default 128), as an `AudioContext` created with a `renderSizeHint` renders. The processor is compiled for it (`ctx.renderQuantumSize`); a positive integer, else `compile` throws `TypeError`.
 - `inputs?: Record<string, Float32Array[]>` — key = `audioInput({name})` port; value = per-channel arrays. A port given fewer arrays than its `channels` repeats channel 0 in the rest, as the browser up-mixes a mono source.
 - `params?: Record<string, number[]>` — key = `param.named(...)`. `[]` / omitted = declared default; length 1 = constant; length > 1 = per-sample automation. Values are clamped to the declared `[min, max]`, as an `AudioParam` clamps them; a `k-rate` param takes one value per quantum, the one at its first sample.
@@ -144,17 +144,17 @@ expected sample position, or a NaN `expectedDb`.
 Audio compare:
 
 - `expectAudioMatches(actual, expected: RenderOfflineResult | Float32Array[], opts?: { tolerance?: number })` — default tolerance `0` (bit-exact). `Float32Array[]` form requires single-port actual; multi-port: pass full `RenderOfflineResult` (compares port set + sampleRate). ([cite: packages/test/src/index.ts :: `export function expectAudioMatches(`])
-- `expectAudioMatchesGolden(actual, wavPath: string, opts?: { tolerance?: number })` — compares vs a WAV file; integer PCM8/16/24/32 is normalized to audio amplitudes (PCM8 is unsigned, centered at 128); float WAV values are unchanged; compressed formats are rejected; sampleRate must match; single-port only. ([cite: packages/test/src/index.ts :: `export function expectAudioMatchesGolden(`])
+- `expectAudioMatchesGolden(actual, wavPath: string, opts?: { tolerance?: number })` — compares vs a WAV file; integer PCM8/16/24/32 is normalized to audio amplitudes (PCM8 is unsigned, centered at 128); float WAV values (format tag 3, or `WAVE_FORMAT_EXTENSIBLE` with an IEEE-float SubFormat, as `ffmpeg -c:a pcm_f32le` writes) are unchanged; compressed formats are rejected; sampleRate must match; single-port only. ([cite: packages/test/src/index.ts :: `export function expectAudioMatchesGolden(`])
 - `await expectAudioMatchesSnapshot(actual: RenderOfflineResult | Float32Array | Float32Array[], opts?: SnapshotOptions): Promise<void>` — vitest-style auto WAV snapshot; first run writes, later runs compare within `opts.tolerance` (default `0` = bit-exact); `vitest -u` overwrites; `--ci` fails if missing. ([cite: packages/test/src/index.ts :: `export async function expectAudioMatchesSnapshot(`])
 - `await expectAudioMatchesSnapshotWithState(actual, opts: SnapshotOptions, state): Promise<void>` — state-explicit worker, concurrent-safe (the chain form uses this). ([cite: packages/test/src/index.ts :: `export async function expectAudioMatchesSnapshotWithState(`])
 
 Level / stability:
 
 - `expectNoNaN(result)` — no NaN / ±Infinity. ([cite: packages/test/src/index.ts :: `export function expectNoNaN(`])
-- `expectStable(result)` — finite-check alias (no NaN/Inf), level-agnostic. ([cite: packages/test/src/index.ts :: `export function expectStable(`])
+- `expectStable(result)` — the DSP stayed finite: no NaN / ±Infinity in the outputs, and `result.diagnostics.scrubbedSamples` is `0` when the result carries diagnostics (a runaway the render scrubbed to 0 fails). Level-agnostic: DC and clipping pass, so pair it with `expectPeakUnder` / `expectDcOffsetUnder`. ([cite: packages/test/src/index.ts :: `export function expectStable(`])
 - `expectPeakUnder(result, dbfs: number)` — peak < dBFS. ([cite: packages/test/src/index.ts :: `export function expectPeakUnder(`])
 - `expectRmsUnder(result, dbfs: number)` — RMS < dBFS. ([cite: packages/test/src/index.ts :: `export function expectRmsUnder(`])
-- `expectMaster(result, opts?: { peakDbfs?: number; rmsDbfs?: number })` — defaults peak `-0.1`, rms `-14`; always also NaN-checks. ([cite: packages/test/src/index.ts :: `export function expectMaster(`])
+- `expectMaster(result, opts?: { peakDbfs?: number; rmsDbfs?: number })` — defaults peak `-0.1`, rms `-14`; always also runs `expectStable`. ([cite: packages/test/src/index.ts :: `export function expectMaster(`])
 - `expectSilence(result, opts?: { tolerance?: number })` — every sample 0 ± tol (default 0). ([cite: packages/test/src/index.ts :: `export function expectSilence(`])
 - `expectDcOffsetUnder(result, threshold: number)` — |mean| per channel < threshold; `threshold` must be finite and > 0. ([cite: packages/test/src/index.ts :: `export function expectDcOffsetUnder(`])
 
@@ -173,7 +173,7 @@ Events / MIDI / state:
 - `expectMidiOut(result, portName: string, expectedMidiEvents: ExpectedMidiEvent[], opts?: { tolerance?: number })` — ordered MIDI on a `midiOutput` / `event.midi({to})` port. `ExpectedMidiEvent = MidiEvent & { atSample?: number }` (omit `atSample` = ignore timing). ([cite: packages/test/src/index.ts :: `export function expectMidiOut(`], [cite: packages/test/src/index.ts :: `export type ExpectedMidiEvent =`])
 - `expectMidiBalance(result, portName: string, opts?: { hangingNotes?: number })` — noteOn/noteOff balance; a velocity-zero noteOn terminates a note just like noteOff; an unmatched termination always fails. `hangingNotes` is an integer upper bound (default `0`) on unclosed noteOns; there is no "unlimited" sentinel — `-1`, `Infinity`, `NaN` or a fraction throws. If you only want to observe the count without asserting a bound, skip this matcher and read `result.events.filter((e) => e.name === portName && e.payload.type === "noteOn").length` directly. ([cite: packages/test/src/index.ts :: `export function expectMidiBalance(`])
 
-`SnapshotOptions = { snapshotPath?: string; snapshotName?: string; sampleRate?: number; tolerance?: number; port?: string }` ([cite: packages/test/src/index.ts :: `export type SnapshotOptions =`]). Precedence: `snapshotPath` > `snapshotName` > auto-infer from test name. Chain-form automatic names count assertions within each test and reset for retries, repeats, and watch reruns. Concurrent tests should use the test context’s `expect`.
+`SnapshotOptions = { snapshotPath?: string; snapshotName?: string; sampleRate?: number; tolerance?: number; port?: string }` ([cite: packages/test/src/index.ts :: `export type SnapshotOptions =`]). Precedence: `snapshotPath` > `snapshotName` > auto-infer from test name (`<test-file>__<test name>_<hash>__<n>.wav`; the test-name part is cut so the filename stays within 255 bytes, and the hash of the full name keeps cut names distinct). Chain-form automatic names count assertions within each test and reset for retries, repeats, and watch reruns. Concurrent tests should use the test context’s `expect`.
 
 ## Signal generators (return `Float32Array`)
 
@@ -293,7 +293,7 @@ test("lowpass: a step input ramps smoothly toward it", async () => {
     duration: FRAMES / SR,
     inputs: { main: [dc(FRAMES), dc(FRAMES)] }, // 2-ch step input
   });
-  expectStable(r); // USE matchers: finite, no runaway
+  expectStable(r); // USE matchers: finite, nothing scrubbed (no runaway)
   expectPeakUnder(r, 0.1); // never overshoots the input
   expect(r.outputs.main![0]![FRAMES - 1]!).toBeGreaterThan(0.99); // converged
 });
