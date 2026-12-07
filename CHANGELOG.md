@@ -51,6 +51,12 @@ This project is pre-1.0: the minor is the breaking-change axis, matching npm's
   port's audio, or trapped with "memory access out of bounds". Loop up to the
   port's `channels`, or declare the port with the channels you use.
 
+- **A per-profile `snapshot` that is `"persistent"` in any profile requires a
+  user-defined name**, like `snapshot: "persistent"` already did. An unnamed
+  `state` or buffer with `.expose({ snapshot: { live: "persistent" } })` used to
+  build, then was silently left out of every snapshot. Name the slot with
+  `.named("x")` or `.expose({ name: "x", snapshot: { … } })`.
+
 - **`renderOffline` rejects schedule entries it cannot deliver.** A message or
   event whose name matches no declaration, a non-integer `atQuantum`, and a
   sysex event longer than its port's limit throw before the first quantum,

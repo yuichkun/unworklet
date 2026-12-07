@@ -435,7 +435,9 @@ type ExposeOptions = {
   the type surface `BufferExposeOptions` omits it too) — the publish pipeline is
   scalar-only, so fan values out into scalar state slots to observe a buffer
   live, or read it back via `node.snapshot()`. `snapshot: "persistent"` also
-  requires a user-defined name. — [cite: packages/core/src/dsl/declarations.ts :: `function validateStateDecl(`]
+  requires a user-defined name, and so does a per-profile record that is
+  `"persistent"` in any profile (`{ live: "persistent" }`): snapshots skip
+  unnamed slots, so capture rejects it instead of silently never saving it. — [cite: packages/core/src/dsl/declarations.ts :: `function validateStateDecl(`] [cite: packages/core/src/dsl/declarations.ts :: `function isPersistentInAnyProfile(`]
 - A published slot is read on the main thread as `node.state.<name>` (§5).
 - In `.uwk.ts`, a trailing core state, buffer, or param `.expose(options)`
   accepts a variable or helper-call
@@ -784,8 +786,8 @@ Declares a private xorshift32 PRNG. Instantiated in declaration scope like `stat
 
 ```ts
 const n = noiseSource({ seed: 42 }); // pin the output byte-for-byte
-const nL = noiseSource(); // omit seed → framework auto-assigns 1
-const nR = noiseSource(); // 2 (per declaration order, decorrelated from nL)
+const nL = noiseSource(); // omit seed → auto seed 2 (it is the 2nd noiseSource)
+const nR = noiseSource(); // auto seed 3, decorrelated from nL
 
 process(() => {
   forSample((i) => {
@@ -795,7 +797,7 @@ process(() => {
 });
 ```
 
-- **`seed` (optional, compile-time integer)**: pin the output for golden-snapshot tests / preset reproducibility. Omit it to have the framework auto-assign per declaration order (1, 2, 3, …), so two `noiseSource()` declarations in the same processor decorrelate without you picking values.
+- **`seed` (optional, compile-time integer)**: pin the output for golden-snapshot tests / preset reproducibility. Omit it to have the framework auto-assign the declaration's position: the Nth `noiseSource` declared in the processor gets seed N (1, 2, 3, …). Every declaration counts, including ones with an explicit seed and ones inside instantiated subgraphs, so two `noiseSource()` declarations decorrelate without you picking values. An auto seed does not avoid explicit ones: `noiseSource({ seed: 2 })` followed by `noiseSource()` gives both seed 2 and the same stream. When you mix the two forms, give every `noiseSource` an explicit, distinct seed. — [cite: packages/core/src/dsl/declarations.ts :: `const seed = options?.seed ?? idx + 1;`]
 - `seed === 0` is silently substituted with a sentinel (xorshift32 locks at zero — the framework prevents the trap).
 - Each `.next()` call advances the internal state; hold a sample in a local (`const s = n.next()`) if you need to reuse it in multiple places within one iteration.
 - The internal seed is framework-managed (private slot allocated at graph capture); no user-visible state.

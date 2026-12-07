@@ -62,6 +62,7 @@ import type {
   Param,
   ScalarOf,
   ScalarType,
+  SnapshotPolicy,
   State,
   TypedArrayFieldRef,
 } from "../types.ts";
@@ -274,6 +275,16 @@ function checkStateName(name: string, excludeDecl: StateDecl | null = null): voi
   }
 }
 
+/**
+ * Whether a snapshot policy saves the slot in at least one profile. Snapshots
+ * key slots by their user-defined name and skip unnamed ones, so a per-profile
+ * record (`{ live: "persistent" }`) needs a name just as the string form does.
+ */
+function isPersistentInAnyProfile(snapshot: SnapshotPolicy | undefined): boolean {
+  if (typeof snapshot === "object") return Object.values(snapshot).includes("persistent");
+  return snapshot === "persistent";
+}
+
 const PUBLISH_ALLOWED_TYPES: ReadonlySet<ScalarType> = new Set(["f32", "i32", "bool"]);
 
 /**
@@ -303,7 +314,7 @@ function validateStateDecl(decl: StateDecl): void {
       );
     }
   }
-  if (decl.snapshot === "persistent" && !decl.userNamed) {
+  if (isPersistentInAnyProfile(decl.snapshot) && !decl.userNamed) {
     throw new Error(
       `unworklet: state slot with snapshot 'persistent' requires user-defined name (= via .named('X') or .expose({ name: 'X' }))`,
     );
@@ -466,7 +477,7 @@ function validateBufferDecl(decl: BufferDecl): void {
         `or read the whole buffer back via node.snapshot(). (stable ID 'buffer-publish-unsupported')`,
     );
   }
-  if (decl.snapshot === "persistent" && !decl.userNamed) {
+  if (isPersistentInAnyProfile(decl.snapshot) && !decl.userNamed) {
     throw new Error(
       `unworklet: buffer with snapshot 'persistent' requires user-defined name (= via .named('X') or .expose({ name: 'X' }))`,
     );
