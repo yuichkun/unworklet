@@ -420,19 +420,24 @@ process(() => {
 // none), leaving the checked one on the wildcard witness with real payload
 // errors passing — the exact failure the pre-pass exists to prevent.
 // Reported by @codex on #43.
-test("unworklet-tsc honours --project when populating the witness", () => {
-  const app = path.join(dir, "projflag");
-  mkdirSync(app, { recursive: true });
-  writeFileSync(
-    path.join(app, "tsconfig.json"),
-    JSON.stringify({
-      extends: "./.unworklet/tsconfig.json",
-      compilerOptions: { types: [] },
-    }),
-  );
-  writeFileSync(
-    path.join(app, "synth.uwk.ts"),
-    `const out = audioOutput({ channels: 1, name: "main" });
+test.each(["--project", "-P", "--Project"])(
+  "unworklet-tsc honours %s when populating the witness",
+  (flag) => {
+    // tsc matches option names case-insensitively, so every spelling it accepts
+    // must pick the same project for the pre-pass as it does for the check.
+    const name = `projflag${flag.replace(/-/g, "")}`;
+    const app = path.join(dir, name);
+    mkdirSync(app, { recursive: true });
+    writeFileSync(
+      path.join(app, "tsconfig.json"),
+      JSON.stringify({
+        extends: "./.unworklet/tsconfig.json",
+        compilerOptions: { types: [] },
+      }),
+    );
+    writeFileSync(
+      path.join(app, "synth.uwk.ts"),
+      `const out = audioOutput({ channels: 1, name: "main" });
 const meter = event<{ peak: number }>({ to: "main", name: "meter" });
 process(() => {
   forSample((i) => {
@@ -440,10 +445,10 @@ process(() => {
     meter.emitIf(bool(true), { peak: 0.5, atSample: i });
   });
 });`,
-  );
-  writeFileSync(
-    path.join(app, "main.ts"),
-    `import { createNode } from "@unworklet/core";
+    );
+    writeFileSync(
+      path.join(app, "main.ts"),
+      `import { createNode } from "@unworklet/core";
 import synth from "./synth.uwk.ts?worklet";
 declare const ctx: AudioContext;
 async function boot() {
@@ -454,18 +459,76 @@ async function boot() {
   });
 }
 void boot();`,
-  );
-  rmSync(path.join(app, ".unworklet"), { recursive: true, force: true });
+    );
+    rmSync(path.join(app, ".unworklet"), { recursive: true, force: true });
 
-  // Run from `dir`, pointing at the subproject — the pre-pass must follow the
-  // flag rather than resolving `dir`'s own tsconfig.
-  const r = spawnSync("node", [bin, "--project", "projflag/tsconfig.json", "--noEmit"], {
-    cwd: dir,
-    encoding: "utf8",
+    // Run from `dir`, pointing at the subproject — the pre-pass must follow the
+    // flag rather than resolving `dir`'s own tsconfig.
+    const r = spawnSync("node", [bin, flag, `${name}/tsconfig.json`, "--noEmit"], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    const output = `${r.stdout}${r.stderr}`;
+    expect(output).toMatch(/nope/);
+    expect(readFileSync(path.join(app, ".unworklet/worklets.d.ts"), "utf8")).toMatch(
+      /synth\.uwk\.ts/,
+    );
+  },
+);
+
+test("unworklet-tsc -b seeds and populates every referenced project, however deep, from a cold checkout", () => {
+  // A solution-style root (`files: []`) reaching the real project through an
+  // intermediate solution. Both the seed (else TS5083 on the project's
+  // `extends`) and the witness (else the typo passes as `CompiledProcessor<unknown>`)
+  // must land next to the project tsc actually checks, not next to the cwd.
+  const root = path.join(dir, "build-mode");
+  const app = path.join(root, "packages/app");
+  mkdirSync(app, { recursive: true });
+  writeFileSync(
+    path.join(root, "tsconfig.json"),
+    JSON.stringify({ files: [], references: [{ path: "./packages" }] }),
+  );
+  writeFileSync(
+    path.join(root, "packages/tsconfig.json"),
+    JSON.stringify({ files: [], references: [{ path: "./app/tsconfig.app.json" }] }),
+  );
+  writeFileSync(
+    path.join(app, "tsconfig.app.json"),
+    JSON.stringify({
+      extends: "./.unworklet/tsconfig.json",
+      compilerOptions: { types: [], tsBuildInfoFile: "./.tsbuildinfo" },
+    }),
+  );
+  writeFileSync(
+    path.join(app, "synth.uwk.ts"),
+    `const out = audioOutput({ channels: 1, name: "main" });
+const gain = param.f32({ default: 1, min: 0, max: 2, automationRate: "a-rate" });
+process(() => {
+  forSample((i) => {
+    out.ch(0)[i] = gain[i];
   });
+});`,
+  );
+  writeFileSync(
+    path.join(app, "main.ts"),
+    `import { createNode } from "@unworklet/core";
+import synth from "./synth.uwk.ts?worklet";
+declare const ctx: AudioContext;
+export async function start() {
+  const node = await createNode(ctx, synth);
+  node.params.gian.value = 0.5; // the processor declares \`gain\`
+}`,
+  );
+
+  const r = spawnSync("node", [bin, "-b"], { cwd: root, encoding: "utf8" });
   const output = `${r.stdout}${r.stderr}`;
-  expect(output).toMatch(/nope/);
-  expect(existsSync(path.join(app, ".unworklet/worklets.d.ts"))).toBe(true);
+  expect(output).not.toMatch(/TS5083/);
+  expect(output).toMatch(/Property 'gian' does not exist/);
+  expect(r.status).not.toBe(0);
+  expect(readFileSync(path.join(app, ".unworklet/worklets.d.ts"), "utf8")).toMatch(
+    /synth\.uwk\.ts/,
+  );
+  expect(existsSync(path.join(app, "synth.uwk.js"))).toBe(false);
 });
 
 test("the witness drops a deleted processor and keeps entries this pass does not own", () => {
@@ -635,7 +698,7 @@ export const use = voice;`,
   expect(r.status, output).not.toBe(0);
 });
 
-test("--version and --help do not load processors, so a broken one cannot fail them", () => {
+test("--version, --help and the other commands that check nothing do not load processors, so a broken one cannot fail them", () => {
   // `unworklet-tsc` is documented as a drop-in `tsc`, and `tsc --version` always
   // exits 0. The witness pre-pass ran before any flag was inspected, so one
   // unloadable processor anywhere in the project made a version probe — or a
@@ -657,14 +720,19 @@ process(() => {
 });`,
   );
 
-  for (const flag of ["--version", "--help"]) {
-    const r = spawnSync("node", [bin, "--project", "flags-only/tsconfig.json", flag], {
-      cwd: dir,
-      encoding: "utf8",
-    });
+  for (const args of [
+    ["--project", "flags-only/tsconfig.json", "--version"],
+    ["--project", "flags-only/tsconfig.json", "--help"],
+    ["--project", "flags-only/tsconfig.json", "--showConfig"],
+    ["--project", "flags-only/tsconfig.json", "--listFilesOnly"],
+    ["--help", "--all"],
+    ["-b", "flags-only", "--clean"],
+  ]) {
+    const r = spawnSync("node", [bin, ...args], { cwd: dir, encoding: "utf8" });
     const output = `${r.stdout}${r.stderr}`;
-    expect(output, flag).not.toMatch(/cannot be compiled/);
-    expect(r.status, `${flag}: ${output}`).toBe(0);
+    const label = args.join(" ");
+    expect(output, label).not.toMatch(/cannot be compiled/);
+    expect(r.status, `${label}: ${output}`).toBe(0);
   }
 });
 
