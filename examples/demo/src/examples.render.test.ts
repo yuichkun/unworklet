@@ -84,6 +84,18 @@ test("lowpass: a step input ramps smoothly toward it ($prev feedback works)", as
   expect(l[FRAMES - 1]!).toBeGreaterThan(0.99); // converged toward the input
 });
 
+test("lowpass: the cutoff param sets how much of a high tone passes", async () => {
+  const x = tone(0.5, 8000);
+  const rms = async (cutoff: number) => {
+    const y = (await render("lowpass", { inputs: { main: [x, x] }, params: { cutoff: [cutoff] } }))
+      .outputs.main![0]!;
+    return Math.sqrt(y.reduce((sum, v) => sum + v * v, 0) / y.length);
+  };
+  const [dark, normal, open] = [await rms(0.01), await rms(0.2), await rms(1)];
+  expect(dark).toBeLessThan(normal / 5); // a low cutoff removes most of the 8 kHz tone
+  expect(open).toBeCloseTo(0.5 / Math.SQRT2, 2); // cutoff 1 passes it unchanged
+});
+
 test("tremolo: a constant input comes out amplitude-modulated by the LFO", async () => {
   const r = await render("tremolo", { inputs: { main: [dc(FRAMES), dc(FRAMES)] } });
   expectStable(r);
