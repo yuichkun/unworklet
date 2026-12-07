@@ -9,15 +9,22 @@
  * `import.meta.ROLLUP_FILE_URL_<refId>`.
  */
 
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { compile } from "@unworklet/core";
-import { expect, test, vi } from "vite-plus/test";
+import { afterAll, expect, test, vi } from "vite-plus/test";
 
 import unworklet, { ANONYMOUS_RPC_PREFIX, unworkletPlugin } from "./index.ts";
+
+// A real, empty project root for configs that need one: a serve config writes
+// `.unworklet/` into an existing root, so `root: "/"` wrote it at the
+// filesystem root.
+const TEST_ROOT = mkdtempSync(path.join(tmpdir(), "uwk-index-test-"));
+afterAll(() => rmSync(TEST_ROOT, { recursive: true, force: true }));
 
 type ResolveIdFn = (
   this: unknown,
@@ -28,7 +35,7 @@ type ResolveIdFn = (
 
 type LoadFn = (this: unknown, id: string) => unknown;
 
-type AssetEmit = { type: "asset"; name: string; source: Uint8Array | string };
+type AssetEmit = { type: "asset"; name: string; fileName?: string; source: Uint8Array | string };
 type ChunkEmit = { type: "chunk"; id: string; name: string };
 type EmitFileArgs = AssetEmit | ChunkEmit;
 
@@ -87,7 +94,7 @@ type ConfigResolvedFn = (
 
 const callLoadInServeMode = async (
   id: string,
-  serveConfig: { root: string; base?: string } = { root: "/" },
+  serveConfig: { root: string; base?: string } = { root: TEST_ROOT },
 ): Promise<unknown> => {
   const plugin = unworklet();
   const configHook = plugin.configResolved;
@@ -345,6 +352,30 @@ test("`emitAnalysisArtifacts: true` emits the 4 metadata artifact JSON files", a
   ]);
 });
 
+test("analysis artifacts are written under `build.assetsDir` with fixed per-processor names", async () => {
+  // A fixed `fileName` keeps assets with identical contents (two warning-free
+  // processors' `[]` diagnostics) from being merged into one (issue #253).
+  const fileNames = async (config: Record<string, unknown>): Promise<(string | undefined)[]> => {
+    const plugin = unworklet({ emitAnalysisArtifacts: true });
+    await (plugin.configResolved as unknown as ConfigResolvedFn).call(null, {
+      command: "build",
+      root: TEST_ROOT,
+      base: "/",
+      ...config,
+    });
+    const ctx = makeMockEmitContext();
+    await (plugin.load as unknown as LoadFn).call(ctx, `${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`);
+    return assetCalls(ctx)
+      .filter((c) => c.name.endsWith(".json"))
+      .map((c) => c.fileName);
+  };
+  const kinds = ["graph", "memory", "diagnostics", "schema-hash"];
+  expect(await fileNames({})).toEqual(kinds.map((k) => `assets/01-stereo-gain.${k}.json`));
+  expect(await fileNames({ build: { assetsDir: "static/meta" } })).toEqual(
+    kinds.map((k) => `static/meta/01-stereo-gain.${k}.json`),
+  );
+});
+
 test("each emitted metadata JSON file parses to a valid JSON value", async () => {
   const { ctx } = await callLoadWithMockContext(`${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`, {
     emitAnalysisArtifacts: true,
@@ -428,6 +459,56 @@ test("the compile worker module serves the processor export the ?worklet load re
   expect(code).toContain("serveCompileRequests(__unworkletProcessor, { workletRuntime });");
   // A revision query does not change the module.
   expect(await load.call(ctx, `${workerId}?v=0123abcd`)).toBe(code);
+  // The build module carries no HMR wiring.
+  expect(code).not.toContain("import.meta.hot");
+});
+
+test("the dev compile worker module accepts processor updates so HMR never dead-ends (issue #240)", async () => {
+  // The dev compile worker imports the processor source, so it is one of the
+  // source's importers in Vite's client module graph. Without an accept for that
+  // import, every processor / helper edit dead-ends there and Vite full-reloads
+  // the page instead of updating the `?worklet` import.
+  const plugin = unworklet();
+  await (plugin.configResolved as unknown as ConfigResolvedFn).call(null, {
+    command: "serve",
+    root: TEST_ROOT,
+    base: "/",
+  });
+  (plugin.resolveId as unknown as ResolveIdFn).call(
+    null,
+    `${FIXTURE_GAIN_PATH}?worklet`,
+    undefined,
+    {
+      isEntry: false,
+    },
+  );
+  const load = plugin.load as unknown as LoadFn;
+  const ctx = makeMockEmitContext();
+  await load.call(ctx, `${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`);
+  const code = (await load.call(
+    ctx,
+    `\0unworklet-compile-worker:${FIXTURE_GAIN_PATH}?v=0123abcd`,
+  )) as string;
+  expect(code).toContain("serveCompileRequests(__unworkletProcessor, { workletRuntime });");
+  expect(code).toContain(
+    `if (import.meta.hot) import.meta.hot.accept(${JSON.stringify(FIXTURE_GAIN_PATH)}, () => {});`,
+  );
+});
+
+test("reloading a processor keeps its emitted chunk names", async () => {
+  // Only a *different* source with the same base name gets a disambiguated
+  // name (issue #239); the same source loaded again keeps its own.
+  const load = unworklet().load as unknown as LoadFn;
+  const ctx = makeMockEmitContext();
+  await load.call(ctx, `${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`);
+  await load.call(ctx, `${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`);
+  const names = ctx.calls.filter((c) => c.type === "chunk").map((c) => c.name);
+  expect(names).toEqual([
+    "01-stereo-gain.worklet",
+    "01-stereo-gain.compile-worker",
+    "01-stereo-gain.worklet",
+    "01-stereo-gain.compile-worker",
+  ]);
 });
 
 test("resolveId keeps compile worker ids as they are", () => {
@@ -815,7 +896,7 @@ const makeResponseStub = (): ResponseStub => {
 };
 
 const setupServeMiddleware = async (
-  serveConfig: { root: string; base?: string } = { root: "/" },
+  serveConfig: { root: string; base?: string } = { root: TEST_ROOT },
 ): Promise<{ plugin: ReturnType<typeof unworklet>; middleware: MiddlewareFn }> => {
   const plugin = unworklet();
   const configHook = plugin.configResolved as unknown as ConfigResolvedFn | undefined;
@@ -923,7 +1004,7 @@ const callLoadInServeModeWithMockGraph = async (
   const plugin = unworklet();
   const configHook = plugin.configResolved as unknown as ConfigResolvedFn | undefined;
   if (!configHook) throw new Error("configResolved missing");
-  await configHook.call(null, { command: "serve", root: "/", base: "/" });
+  await configHook.call(null, { command: "serve", root: TEST_ROOT, base: "/" });
   const configureServerHook = plugin.configureServer as unknown as ConfigureServerFn | undefined;
   if (!configureServerHook) throw new Error("configureServer missing");
   // Tiny module-graph stub: the root processor imports each transitive dep
@@ -1047,7 +1128,7 @@ test("dev mode WORKLET_ENTRY load returns null for an allowlisted sourcePath wit
   const plugin = unworklet();
   const configHook = plugin.configResolved as unknown as ConfigResolvedFn | undefined;
   if (!configHook) throw new Error("configResolved missing");
-  await configHook.call(null, { command: "serve", root: "/", base: "/" });
+  await configHook.call(null, { command: "serve", root: TEST_ROOT, base: "/" });
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
   // Allowlist the fixture path through resolveId.
@@ -1067,7 +1148,7 @@ test("dev mode WORKLET_ENTRY load with a fresh snapshot emits the matching templ
   const plugin = unworklet();
   const configHook = plugin.configResolved as unknown as ConfigResolvedFn | undefined;
   if (!configHook) throw new Error("configResolved missing");
-  await configHook.call(null, { command: "serve", root: "/", base: "/" });
+  await configHook.call(null, { command: "serve", root: TEST_ROOT, base: "/" });
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
   resolveHook.call(null, `${FIXTURE_GAIN_PATH}?worklet`, undefined, { isEntry: false });
@@ -1117,7 +1198,7 @@ test("dev mode transitive watch keys off `getModulesByFile`, not `getModuleById`
   const plugin = unworklet();
   const configHook = plugin.configResolved as unknown as ConfigResolvedFn | undefined;
   if (!configHook) throw new Error("configResolved missing");
-  await configHook.call(null, { command: "serve", root: "/", base: "/" });
+  await configHook.call(null, { command: "serve", root: TEST_ROOT, base: "/" });
   const configureServerHook = plugin.configureServer as unknown as ConfigureServerFn | undefined;
   if (!configureServerHook) throw new Error("configureServer missing");
   const server = {
@@ -1169,7 +1250,7 @@ const callLoadInServeModeWithCustomGraph = async (
   const plugin = unworklet();
   const configHook = plugin.configResolved as unknown as ConfigResolvedFn | undefined;
   if (!configHook) throw new Error("configResolved missing");
-  await configHook.call(null, { command: "serve", root: "/", base: "/" });
+  await configHook.call(null, { command: "serve", root: TEST_ROOT, base: "/" });
   const configureServerHook = plugin.configureServer as unknown as ConfigureServerFn | undefined;
   if (!configureServerHook) throw new Error("configureServer missing");
   const { rootNode } = build(FIXTURE_GAIN_PATH);
@@ -1317,7 +1398,7 @@ test("configResolved appends `/` when `base` is an absolute path without trailin
   const plugin = unworklet();
   const configHook = plugin.configResolved as unknown as ConfigResolvedFn | undefined;
   if (!configHook) throw new Error("configResolved missing");
-  await configHook.call(null, { command: "serve", root: "/", base: "/sub" });
+  await configHook.call(null, { command: "serve", root: TEST_ROOT, base: "/sub" });
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
   resolveHook.call(null, `${FIXTURE_GAIN_PATH}?worklet`, undefined, { isEntry: false });
@@ -1561,7 +1642,7 @@ test("dev mode WORKLET_ENTRY load returns null when the `?v=` query is missing e
   const plugin = unworklet();
   const configHook = plugin.configResolved as unknown as ConfigResolvedFn | undefined;
   if (!configHook) throw new Error("configResolved missing");
-  await configHook.call(null, { command: "serve", root: "/", base: "/" });
+  await configHook.call(null, { command: "serve", root: TEST_ROOT, base: "/" });
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
   // Allowlist the fixture so the security gate does NOT short-circuit.
@@ -1581,7 +1662,7 @@ test("dev mode WORKLET_ENTRY load returns null when the `?v=` value is malformed
   const plugin = unworklet();
   const configHook = plugin.configResolved as unknown as ConfigResolvedFn | undefined;
   if (!configHook) throw new Error("configResolved missing");
-  await configHook.call(null, { command: "serve", root: "/", base: "/" });
+  await configHook.call(null, { command: "serve", root: TEST_ROOT, base: "/" });
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
   resolveHook.call(null, `${FIXTURE_GAIN_PATH}?worklet`, undefined, { isEntry: false });
@@ -1607,7 +1688,7 @@ test("dev mode reuses the same snapshot ring across two loads of the same source
   const plugin = unworklet();
   const configHook = plugin.configResolved as unknown as ConfigResolvedFn | undefined;
   if (!configHook) throw new Error("configResolved missing");
-  await configHook.call(null, { command: "serve", root: "/", base: "/" });
+  await configHook.call(null, { command: "serve", root: TEST_ROOT, base: "/" });
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
   resolveHook.call(null, `${FIXTURE_GAIN_PATH}?worklet`, undefined, { isEntry: false });
@@ -1857,7 +1938,7 @@ test("the panel iframe is served the page's COEP so a cross-origin-isolated app 
   ) => Promise<void>;
   await configHook.call(null, {
     command: "serve",
-    root: "/",
+    root: TEST_ROOT,
     base: "/",
     server: { headers: { "Cross-Origin-Embedder-Policy": "credentialless" } },
   });
@@ -1899,13 +1980,44 @@ test("the panel iframe is served the page's COEP so a cross-origin-isolated app 
   expect(appCoep).toHaveLength(0);
 });
 
+test("the panel mirrors an app COEP written in lowercase", async () => {
+  const plugin = unworklet();
+  const configHook = plugin.configResolved as unknown as (
+    this: unknown,
+    config: {
+      command: string;
+      root: string;
+      base: string;
+      server?: { headers?: Record<string, string> };
+    },
+  ) => Promise<void>;
+  await configHook.call(null, {
+    command: "serve",
+    root: TEST_ROOT,
+    base: "/",
+    server: { headers: { "cross-origin-embedder-policy": "require-corp" } },
+  });
+  const server = makeServerStub();
+  (plugin.configureServer as unknown as ConfigureServerFn).call(null, server);
+  const coeps = server.__registered.flatMap((mw) => {
+    const headers: Record<string, string> = {};
+    mw(
+      { url: "/__unworklet/" },
+      { ...makeResponseStub(), setHeader: (k, v) => void (headers[k] = v) },
+      () => {},
+    );
+    return headers["Cross-Origin-Embedder-Policy"] ? [headers["Cross-Origin-Embedder-Policy"]] : [];
+  });
+  expect(coeps).toEqual(["require-corp"]);
+});
+
 test("no panel-COEP middleware is registered when the page has no COEP", async () => {
   // With isolation disabled and no app COEP, the page is not cross-origin
   // isolated, so the panel iframe embeds without a COEP header — the plugin must
   // not register the mirroring middleware (only the WASM serve one remains).
   const plugin = unworklet({ crossOriginIsolation: false });
   const configHook = plugin.configResolved as unknown as ConfigResolvedFn;
-  await configHook.call(null, { command: "serve", root: "/", base: "/" });
+  await configHook.call(null, { command: "serve", root: TEST_ROOT, base: "/" });
   const configureServerHook = plugin.configureServer as unknown as ConfigureServerFn;
   const server = makeServerStub();
   configureServerHook.call(null, server);

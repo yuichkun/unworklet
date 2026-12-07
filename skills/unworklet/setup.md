@@ -298,4 +298,6 @@ revision identity includes WASM and runtime metadata. A metadata-only edit, such
 as a parameter rename, can register alongside the prior revision in the same
 AudioContext. Retained revision URLs keep their original contents; revisions
 outside the bounded server cache can expire. The consumer decides when to create
-or replace nodes and disposes nodes it no longer needs.
+or replace nodes and disposes nodes it no longer needs. Updates arrive the same
+way when `createNode` compiles through the compile worker (a context at another
+sample rate or render quantum).

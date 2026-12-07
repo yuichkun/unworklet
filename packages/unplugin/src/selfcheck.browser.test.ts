@@ -211,8 +211,9 @@ export async function controls() {
         optimizeDeps: {
           // The dynamic addModule import must be in the initial optimizer graph;
           // otherwise Vite reloads the page while the observation is in flight.
+          // The plugin includes `@unworklet/core/worklet` itself (issue #260).
           ...(optimization === "prebundle"
-            ? { include: ["selfcheck-controls", "@unworklet/core", "@unworklet/core/worklet"] }
+            ? { include: ["selfcheck-controls", "@unworklet/core"] }
             : {
                 include: ["selfcheck-controls"],
                 exclude: ["@unworklet/core", "@unworklet/core/worklet"],

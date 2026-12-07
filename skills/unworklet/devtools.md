@@ -192,15 +192,17 @@ to the 0.4 major, marked optional (`packages/unplugin/package.json`):
 
 The plugin makes the dev AND preview server cross-origin isolated so
 `SharedArrayBuffer` (the fast main↔worklet transport — see dsl.md) works with
-zero app config. It only sets headers the app left unset; it never clobbers an
-app's own COOP/COEP. Production headers stay the app server's job.
+zero app config. It only sets headers the app left unset, matching header names
+in any letter case; it never clobbers an app's own COOP/COEP. `vite preview`
+inherits the dev headers unless the app sets `preview.headers`, which are then
+completed the same way. Production headers stay the app server's job.
 
 - `Cross-Origin-Opener-Policy: same-origin`
 - `Cross-Origin-Embedder-Policy: credentialless`
 
 `credentialless` (not `require-corp`) is least-breaking AND lets the DevTools
 iframe embed; `require-corp` would block it. (Default header injection is
-in the `config` hook at [cite: packages/unplugin/src/index.ts :: `headers["Cross-Origin-Embedder-Policy"] = "credentialless";`]; the
+in the `config` hook from [cite: packages/unplugin/src/index.ts :: `["Cross-Origin-Embedder-Policy", "credentialless"],`]; the
 DevTools iframe COEP mirror lives in `configureServer` at [cite: packages/unplugin/src/index.ts :: `res.setHeader("Cross-Origin-Embedder-Policy", coep);`].)
 
 Opt out:
@@ -217,7 +219,7 @@ unworklet then uses the postMessage transport in dev. (Opt-out branch:
 
 ```ts
 export type UnworkletPluginOptions = {
-  emitAnalysisArtifacts?: boolean; // default false — opt in to emit graph/memory/diagnostics/schema-hash JSON on build (the graph DAG can reach 100s of MB for loop-heavy processors; artifacts past ~8 MB are skipped with a warning)
+  emitAnalysisArtifacts?: boolean; // default false — opt in to emit `<build.assetsDir>/<processor>.{graph,memory,diagnostics,schema-hash}.json` (fixed names, one set per processor) on build (the graph DAG can reach 100s of MB for loop-heavy processors; artifacts past ~8 MB are skipped with a warning)
   crossOriginIsolation?: boolean; // default true
 };
 ```

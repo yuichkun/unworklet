@@ -101,8 +101,9 @@ The plugin sets these on the **dev and preview servers** for you, so `vite dev`
 and `vite preview` both just work (SAB behaves the same while you iterate and when
 you check the build). `credentialless` is the least-breaking level — cross-origin
 subresources still load, just without credentials. Opt out with `unworklet({
-crossOriginIsolation: false })` if you serve your own headers (an app that already
-sets either header is left untouched).
+crossOriginIsolation: false })` if you serve your own headers (a header the app
+already sets, in any letter case, is left untouched; `vite preview` inherits the
+dev headers unless the app sets `preview.headers`).
 
 **Production is your server's job.** The plugin can't set headers on your
 production host — serve the same two headers there, or `SharedArrayBuffer` is
@@ -113,7 +114,7 @@ one-time console warning).
 
 ```ts
 unworklet({
-  emitAnalysisArtifacts: true, // default false — opt in to emit <name>.graph/memory/diagnostics/schema-hash.json on build (a loop-heavy graph DAG can reach 100s of MB in dist/; artifacts past ~8 MB are skipped with a warning)
+  emitAnalysisArtifacts: true, // default false — opt in to emit <assetsDir>/<name>.graph/memory/diagnostics/schema-hash.json per processor on build (a loop-heavy graph DAG can reach 100s of MB in dist/; artifacts past ~8 MB are skipped with a warning)
   crossOriginIsolation: true, // default — set COOP/COEP on the dev server so SharedArrayBuffer works
 });
 ```

@@ -25,10 +25,12 @@ export const tone = defineProcessor(() => {
 }, { id: ${helper ? "MARKER" : JSON.stringify(marker)}, migrations: [{ from: "old", to: ${helper ? "MARKER" : JSON.stringify(marker)}, migrate() {} }] });
 `;
 
-const appSource = `
+const appSource = (sampleRate: number): string => `
 import { createNode } from "@unworklet/core";
 import tone from "./tone.processor.mjs?worklet";
-const context = new AudioContext({ sampleRate: 48000 });
+globalThis.fullReloads = 0;
+if (import.meta.hot) import.meta.hot.on("vite:beforeFullReload", () => globalThis.fullReloads++);
+const context = new AudioContext({ sampleRate: ${sampleRate} });
 await context.resume();
 globalThis.snapshots = [];
 globalThis.failures = [];
@@ -81,14 +83,18 @@ type Snapshot = {
   wasm: number[];
 };
 
+// 48000 Hz matches the build target, so `createNode` uses the build-time WASM;
+// 44100 Hz makes it compile through the processor's compile worker (issue #240).
 test.each([
-  { label: "metadata-only", multiplier: 1, name: "volume", helper: false },
-  { label: "DSP and metadata", multiplier: 2, name: "volume", helper: false },
-  { label: "namespace-only", multiplier: 1, name: "gain", helper: false },
-  { label: "transitive helper", multiplier: 2, name: "volume", helper: true },
+  { label: "metadata-only", multiplier: 1, name: "volume", helper: false, sampleRate: 48000 },
+  { label: "DSP and metadata", multiplier: 2, name: "volume", helper: false, sampleRate: 48000 },
+  { label: "namespace-only", multiplier: 1, name: "gain", helper: false, sampleRate: 48000 },
+  { label: "transitive helper", multiplier: 2, name: "volume", helper: true, sampleRate: 48000 },
+  { label: "DSP and metadata", multiplier: 2, name: "volume", helper: false, sampleRate: 44100 },
+  { label: "transitive helper", multiplier: 2, name: "volume", helper: true, sampleRate: 44100 },
 ])(
-  "real Vite HMR updates $label edits in the same AudioContext",
-  async ({ multiplier, name, helper }) => {
+  "real Vite HMR updates $label edits in the same AudioContext at $sampleRate Hz",
+  async ({ multiplier, name, helper, sampleRate }) => {
     const root = await mkdtemp(path.join(tmpdir(), "unworklet-hmr-"));
     await mkdir(path.join(root, "node_modules/@unworklet"), { recursive: true });
     await symlink(
@@ -99,7 +105,7 @@ test.each([
       path.join(root, "index.html"),
       '<script type="module" src="/main.mjs"></script>',
     );
-    await writeFile(path.join(root, "main.mjs"), appSource);
+    await writeFile(path.join(root, "main.mjs"), appSource(sampleRate));
     const source = path.join(root, "tone.processor.mjs");
     await writeFile(source, processorSource("gain", 1, "before", helper));
     const settings = path.join(root, "settings.mjs");
@@ -137,6 +143,7 @@ test.each([
         "globalThis.snapshots?.length === 2 || globalThis.failures?.length > 0",
       );
       expect(await page.evaluate("globalThis.failures")).toEqual([]);
+      expect(await page.evaluate("globalThis.fullReloads")).toBe(0);
       const second = (await page.evaluate<Snapshot[]>("globalThis.snapshots"))[1]!;
       expect(second.descriptors).toEqual([name]);
       expect(second.names).toEqual([name]);
