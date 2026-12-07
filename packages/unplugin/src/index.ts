@@ -422,7 +422,8 @@ const resolveDevtoolsUiRoot = (): string => {
 export type UnworkletPluginOptions = {
   /**
    * Whether to emit analysis JSON artifacts (graph / memory / diagnostics /
-   * schema-hash) to `dist/` during `vite build`. Default `false`: the graph
+   * schema-hash) during `vite build`, one set per processor at fixed names
+   * (`<build.assetsDir>/<processor>.graph.json`, …). Default `false`: the graph
    * DAG scales with build-time-unrolled loops and has reached hundreds of MB
    * in `dist/` for ordinary tap/voice unrolls — diagnostic data does not
    * belong in a deployed bundle by default. Opt in when you consume the
@@ -884,6 +885,8 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
     if (owner === undefined || owner === sourcePath) return base;
     return `${base}-${sourcePathHash(sourcePath)}`;
   };
+  // `build.assetsDir`: where the analysis artifacts are written.
+  let assetsDir = "assets";
   const buildProcessors = new Map<string, ReturnType<typeof compileBuildProcessor>>();
   const loadBuildProcessor = (sourcePath: string): ReturnType<typeof compileBuildProcessor> => {
     let pending = buildProcessors.get(sourcePath);
@@ -932,10 +935,17 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
         __UNWORKLET_SELFCHECK__: env.command === "serve" ? "true" : "false",
       };
       // Optimized dependencies bypass transform hooks and do not inherit define;
-      // the compile worker's dependencies join the first optimizer scan.
+      // the compile worker's and the worklet entry's dependencies join the first
+      // optimizer scan, except those the app excludes.
       const gates =
         env.command === "serve"
-          ? { define, optimizeDeps: devOptimizeDeps(viteVersion) }
+          ? {
+              define,
+              optimizeDeps: devOptimizeDeps(
+                viteVersion,
+                (userConfig as { optimizeDeps?: { exclude?: string[] } }).optimizeDeps?.exclude,
+              ),
+            }
           : { define };
       if (!crossOriginIsolation) return gates;
       // `SharedArrayBuffer` needs a cross-origin-isolated page. `credentialless`
@@ -963,6 +973,7 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
     configResolved(config) {
       isServe = config.command === "serve";
       projectRoot = config.root;
+      assetsDir = (config as { build?: { assetsDir?: string } }).build?.assetsDir ?? "assets";
       witnessClosing = false;
       // Seed `.unworklet/` SYNCHRONOUSLY here so the consumer's `extends` target
       // exists before Vite/Rolldown reads the tsconfig at build start (an async
@@ -1941,8 +1952,16 @@ ensureClient();
             { name: `${baseName}.diagnostics.json`, value: result.diagnostics },
             { name: `${baseName}.schema-hash.json`, value: { schemaHash: result.schemaHash } },
           ]);
+          // A fixed `fileName` per processor: assets named by `name` alone are
+          // merged by content, so processors with identical artifacts (two
+          // warning-free processors' `[]` diagnostics) lost theirs (issue #253).
           for (const artifact of emit) {
-            this.emitFile({ type: "asset", name: artifact.name, source: artifact.source });
+            this.emitFile({
+              type: "asset",
+              name: artifact.name,
+              fileName: path.posix.join(assetsDir, artifact.name),
+              source: artifact.source,
+            });
           }
           for (const s of skipped) {
             console.warn(

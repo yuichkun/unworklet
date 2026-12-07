@@ -219,7 +219,7 @@ unworklet then uses the postMessage transport in dev. (Opt-out branch:
 
 ```ts
 export type UnworkletPluginOptions = {
-  emitAnalysisArtifacts?: boolean; // default false — opt in to emit graph/memory/diagnostics/schema-hash JSON on build (the graph DAG can reach 100s of MB for loop-heavy processors; artifacts past ~8 MB are skipped with a warning)
+  emitAnalysisArtifacts?: boolean; // default false — opt in to emit `<build.assetsDir>/<processor>.{graph,memory,diagnostics,schema-hash}.json` (fixed names, one set per processor) on build (the graph DAG can reach 100s of MB for loop-heavy processors; artifacts past ~8 MB are skipped with a warning)
   crossOriginIsolation?: boolean; // default true
 };
 ```

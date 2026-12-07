@@ -39,7 +39,10 @@ afterEach(async () => {
 type Output = { type: string; fileName: string; code?: string; imports?: string[] };
 
 /** Build `main.ts` importing each source with `?worklet`; map each export to its URLs' targets. */
-const buildApp = async (sources: Record<string, number>) => {
+const buildApp = async (
+  sources: Record<string, number>,
+  options?: Parameters<typeof unworklet>[0],
+) => {
   const names = Object.keys(sources);
   for (const [file, level] of Object.entries(sources)) {
     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
@@ -54,7 +57,7 @@ const buildApp = async (sources: Record<string, number>) => {
     root,
     configFile: false,
     logLevel: "silent",
-    plugins: [unworklet() as Plugin],
+    plugins: [unworklet(options) as Plugin],
     build: {
       write: false,
       minify: false,
@@ -71,8 +74,9 @@ const buildApp = async (sources: Record<string, number>) => {
   // A chunk's code together with the chunks it statically imports.
   const linked = (o: Output | undefined): string =>
     o ? [o.code, ...(o.imports ?? []).map((i) => linked(byFile.get(i)))].join("\n") : "";
+  const json = outputs.filter((o) => o.type === "asset" && o.fileName.endsWith(".json"));
   // Each virtual `?worklet` module is inlined into main as one `worklet: {…}` literal.
-  return main.code
+  const processors = main.code
     .split(/\bworklet: \{/)
     .slice(1)
     .map((block) => {
@@ -85,6 +89,7 @@ const buildApp = async (sources: Record<string, number>) => {
         compileWorkerCode: linked(byFile.get(field("compileWorkerUrl"))),
       };
     });
+  return { processors, json: json.map((o) => o.fileName).toSorted() };
 };
 
 test.each([
@@ -93,7 +98,7 @@ test.each([
 ])(
   "same-named processors get their own worklet and compile worker chunks (%o)",
   async (sources) => {
-    const processors = await buildApp(sources);
+    const { processors } = await buildApp(sources);
     expect(processors).toHaveLength(2);
     const [a, b] = processors as [(typeof processors)[0], (typeof processors)[0]];
     expect(a.worklet?.fileName).not.toBe(b.worklet?.fileName);
@@ -110,3 +115,16 @@ test.each([
   },
   60_000,
 );
+
+test("every processor gets its own analysis artifacts, even with identical contents (issue #253)", async () => {
+  // Two processors with no warnings both have `[]` diagnostics, and two copies
+  // of one processor have identical graph / memory / schema-hash JSON. Assets
+  // emitted without a `fileName` are merged by content, so one processor's
+  // artifacts went missing.
+  const { json } = await buildApp(
+    { "a.uwk.ts": 0.25, "b.uwk.ts": 0.5, "c.uwk.ts": 0.25 },
+    { emitAnalysisArtifacts: true },
+  );
+  const kinds = ["diagnostics", "graph", "memory", "schema-hash"];
+  expect(json).toEqual(["a", "b", "c"].flatMap((p) => kinds.map((k) => `assets/${p}.${k}.json`)));
+}, 60_000);
