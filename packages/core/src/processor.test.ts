@@ -106,6 +106,41 @@ test.each<[string, (...args: never[]) => object, unknown[], object]>([
     [2, 3, { name: "x" }],
     { a: 2, b: 3, config: { name: "x" } },
   ],
+  [
+    "a regular-expression default holding a quote",
+    bodyFromSource('function (re = /"/) { return { re, n: arguments.length }; }'),
+    [undefined, { name: "inst" }],
+    { re: /"/, n: 1 },
+  ],
+  [
+    "regular-expression defaults holding commas, slashes and brackets",
+    bodyFromSource(
+      "function (a = /,/, b = /[/,)]/g, c = `${/'/.source}`) { return { a, b, c, n: arguments.length }; }",
+    ),
+    [undefined, undefined, undefined, { name: "inst" }],
+    { a: /,/, b: /[/,)]/g, c: "'", n: 3 },
+  ],
+  [
+    "defaults holding divisions",
+    bodyFromSource("function (a = 4 / 2, b = (1) / 2) { return { a, b, n: arguments.length }; }"),
+    [undefined, undefined, { name: "inst" }],
+    { a: 2, b: 0.5, n: 2 },
+  ],
+  // The scanner tells a regular expression from a division by the character
+  // before the `/`. Where that guess is wrong, it still stops at the end of the
+  // source rather than scanning past it.
+  [
+    "a division after a postfix increment",
+    bodyFromSource("function (a = 1, b = a++ / 2) { return { a, b, n: arguments.length }; }"),
+    [undefined, undefined, { name: "inst" }],
+    { a: 2, b: 0.5, n: 2 },
+  ],
+  [
+    "a regular expression after a keyword",
+    bodyFromSource('function (a = typeof /"/) { return { a, n: arguments.length }; }'),
+    [undefined, { name: "inst" }],
+    { a: "object", n: 1 },
+  ],
   ["a bare-parameter arrow", bodyFromSource("config => config"), [{ name: "x" }], { name: "x" }],
   [
     "a bare-parameter arrow returning a parenthesized record",

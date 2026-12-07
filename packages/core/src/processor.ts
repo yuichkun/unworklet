@@ -121,9 +121,9 @@ export type CreateSubgraphOptions = {
 /**
  * The number of parameters `fn` declares, including defaulted ones, which
  * `Function.length` stops counting at. Scans the parameter list of the source
- * text for top-level commas, skipping strings, template literals, comments and
- * nested brackets. A rest parameter takes any number of args, so it counts as
- * `fn.length` — the args before it.
+ * text for top-level commas, skipping strings, template literals, regular
+ * expressions, comments and nested brackets. A rest parameter takes any number
+ * of args, so it counts as `fn.length` — the args before it.
  */
 function declaredParamCount(fn: (...args: never[]) => unknown): number {
   const src = Function.prototype.toString.call(fn);
@@ -134,14 +134,22 @@ function declaredParamCount(fn: (...args: never[]) => unknown): number {
   let depth = 0;
   let count = 0;
   let pending = false;
+  let prev = "(";
   for (let i = open + 1; i < src.length; i++) {
     const ch = src[i]!;
-    if (ch === '"' || ch === "'" || ch === "`") {
-      i = skipString(src, i);
-      pending = true;
-    } else if (ch === "/" && (src[i + 1] === "/" || src[i + 1] === "*")) {
-      i = src[i + 1] === "/" ? src.indexOf("\n", i) : src.indexOf("*/", i) + 1;
-    } else if (ch === "(" || ch === "[" || ch === "{") {
+    const end = skipLiteral(src, i, prev);
+    if (end !== undefined) {
+      // A comment separates tokens; every other literal is part of a parameter.
+      if (!isComment(src, i)) {
+        pending = true;
+        prev = "a";
+      }
+      i = end;
+      continue;
+    }
+    if (/\s/.test(ch)) continue;
+    prev = ch;
+    if (ch === "(" || ch === "[" || ch === "{") {
       depth++;
       pending = true;
     } else if (ch === ")" || ch === "]" || ch === "}") {
@@ -152,31 +160,71 @@ function declaredParamCount(fn: (...args: never[]) => unknown): number {
       pending = false;
     } else if (depth === 0 && ch === "." && src.startsWith("...", i)) {
       return fn.length;
-    } else if (!/\s/.test(ch)) {
+    } else {
       pending = true;
     }
   }
   return Math.max(fn.length, count + (pending ? 1 : 0));
 }
 
-/** Index of the quote that closes the string or template literal opening at `start`. */
+function isComment(src: string, i: number): boolean {
+  return src[i] === "/" && (src[i + 1] === "/" || src[i + 1] === "*");
+}
+
+/**
+ * If a string, template literal, regular expression or comment opens at `i`,
+ * the index of its last character (clamped to the end of `src`); otherwise
+ * undefined. `prev` is the last significant character before `i`: a `/` after
+ * an operand (`)`, `]`, an identifier or number) is division, anywhere else it
+ * opens a regular expression.
+ */
+function skipLiteral(src: string, i: number, prev: string): number | undefined {
+  const ch = src[i];
+  if (ch === '"' || ch === "'" || ch === "`") return skipString(src, i);
+  if (ch !== "/") return undefined;
+  if (src[i + 1] === "/") return `${src}\n`.indexOf("\n", i);
+  if (src[i + 1] === "*") return `${src}*/`.indexOf("*/", i + 2) + 1;
+  if (/[\w$)\]]/.test(prev)) return undefined;
+  let inClass = false;
+  for (let j = i + 1; j < src.length; j++) {
+    const c = src[j];
+    if (c === "\\") j++;
+    else if (c === "[") inClass = true;
+    else if (c === "]") inClass = false;
+    else if (c === "/" && !inClass) return j;
+  }
+  return src.length;
+}
+
+/**
+ * Index of the quote that closes the string or template literal opening at
+ * `start` (clamped to the end of `src`).
+ */
 function skipString(src: string, start: number): number {
   const quote = src[start];
-  for (let i = start + 1; ; i++) {
+  for (let i = start + 1; i < src.length; i++) {
     const ch = src[i];
     if (ch === "\\") i++;
     else if (ch === quote) return i;
     else if (quote === "`" && ch === "$" && src[i + 1] === "{") {
-      // Skip the interpolation, which may itself hold strings and braces.
+      // Skip the interpolation, which may itself hold literals and braces.
       let depth = 0;
+      let prev = "{";
       for (i += 1; i < src.length; i++) {
-        const c = src[i];
-        if (c === "'" || c === '"' || c === "`") i = skipString(src, i);
-        else if (c === "{") depth++;
-        else if (c === "}" && --depth === 0) break;
+        const c = src[i]!;
+        const end = skipLiteral(src, i, prev);
+        if (end !== undefined) {
+          if (!isComment(src, i)) prev = "a";
+          i = end;
+        } else if (!/\s/.test(c)) {
+          prev = c;
+          if (c === "{") depth++;
+          else if (c === "}" && --depth === 0) break;
+        }
       }
     }
   }
+  return src.length;
 }
 
 // Treat a trailing argument as instantiate options only when it is a plain
