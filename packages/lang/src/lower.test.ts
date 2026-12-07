@@ -539,3 +539,43 @@ test("unsupported DSP if carries an optional range in the original author source
   }
   expect(new LowerError("uwk-empty", "missing process").sourceRange).toBeUndefined();
 });
+
+test.each([
+  ["while", "let phase = input.ch(0)[i]; while (phase >= 1) phase = phase - 1;", "phase >= 1"],
+  ["do-while", "let p = input.ch(0)[i]; do { p = p - 1; } while (p >= 1);", "p >= 1"],
+  [
+    "for",
+    "let acc = f32(0); for (let k = 0; k < voices; k++) acc = acc + input.ch(0)[i];",
+    "k < voices",
+  ],
+])("a DSP-conditioned %s loop is refused at lowering with its condition range", (_, body, cond) => {
+  const source = `const input = audioInput({ channels: 1, name: "main" });
+const voices = state.i32(2);
+process(() => { forSample((i) => { ${body} }); });`;
+  try {
+    lower(source);
+    expect.unreachable("a DSP loop condition should fail");
+  } catch (error) {
+    expect(error).toBeInstanceOf(LowerError);
+    const diagnostic = error as LowerError;
+    expect(diagnostic.id).toBe("uwk-unsupported-loop");
+    expect(diagnostic.message).toContain("forIndex");
+    expect(diagnostic.sourceRange).toEqual({ start: source.indexOf(cond), length: cond.length });
+  }
+});
+
+test("build-time loop conditions still lower as JavaScript loops", () => {
+  const lowered = lower(`const input = audioInput({ channels: 1, name: "main" });
+const out = audioOutput({ channels: 1, name: "main" });
+process(() => { forSample((i) => {
+  let acc = f32(0);
+  for (let k = 0; k < 3; k++) acc = acc + input.ch(0)[i];
+  let n = 0;
+  while (n < 2) n++;
+  do { n--; } while (n > 0);
+  for (;;) break;
+  out.ch(0)[i] = acc;
+}); });`);
+  expect(lowered).toContain("for (let k = 0; k < 3; k++)");
+  expect(lowered).toContain("while (n < 2)");
+});

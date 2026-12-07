@@ -371,3 +371,60 @@ const level = getHandle().expose(exposure);`),
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const PARAM = 'param.f32({ default: 1, min: 0, max: 2, automationRate: "k-rate" })';
+const slotsOf = (declaration: string) => {
+  const p = lowerToProcessor(processor(declaration));
+  return {
+    graph: p.graph,
+    params: p.worklet.parameterDescriptors,
+    publish: p.worklet.publishSlots,
+    schemaHash: p.schemaHash,
+  };
+};
+
+test.each([
+  [
+    `${PARAM}.named("freq").expose({ snapshot: "transient" })`,
+    `${PARAM}.expose({ snapshot: "transient", name: "freq" })`,
+  ],
+  [
+    `param.named("freq").f32({ default: 1, min: 0, max: 2, automationRate: "k-rate" }).expose({ snapshot: "transient" })`,
+    `${PARAM}.expose({ snapshot: "transient", name: "freq" })`,
+  ],
+  [
+    `state.f32(0.5).named("envelope").expose({ publish: { rateFps: 30 } })`,
+    `state.f32(0.5).expose({ publish: { rateFps: 30 }, name: "envelope" })`,
+  ],
+  [
+    `state.named("envelope").f32(0.5).expose({ publish: { rateFps: 30 } })`,
+    `state.f32(0.5).expose({ publish: { rateFps: 30 }, name: "envelope" })`,
+  ],
+  [
+    `state.buffer.f32({ size: 4 }).named("history").expose({ snapshot: "transient" })`,
+    `state.buffer.f32({ size: 4 }).expose({ snapshot: "transient", name: "history" })`,
+  ],
+  [
+    `${PARAM}.named("freq").expose(exposure)`,
+    `${PARAM}.expose({ snapshot: "transient", name: "freq" })`,
+  ],
+])("an explicit .named() earlier in the chain wins over the binding: %s", (written, expected) => {
+  const decls = (d: string) =>
+    `const exposure = { snapshot: "transient" } as const;\nconst cutoff = ${d};`;
+  expect(slotsOf(decls(written))).toEqual(slotsOf(decls(expected)));
+});
+
+test.each([
+  [
+    `param.expose({ snapshot: "transient" }).f32({ default: 1, min: 0, max: 2, automationRate: "k-rate" })`,
+  ],
+  [`param.expose(exposure).f32({ default: 1, min: 0, max: 2, automationRate: "k-rate" })`],
+  [`state.expose({ snapshot: "transient" }).f32(0.5)`],
+])("a pre-hoc chain derives the binding name: %s", (written) => {
+  const expected = written.startsWith("param")
+    ? `${PARAM}.expose({ snapshot: "transient", name: "cutoff" })`
+    : `state.f32(0.5).expose({ snapshot: "transient", name: "cutoff" })`;
+  const decls = (d: string) =>
+    `const exposure = { snapshot: "transient" } as const;\nconst cutoff = ${d};`;
+  expect(slotsOf(decls(written))).toEqual(slotsOf(decls(expected)));
+});

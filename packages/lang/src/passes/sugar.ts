@@ -9,16 +9,18 @@
 import ts from "typescript";
 
 import { tryBareState, tryBareStateShorthand } from "./bareState.ts";
-import { tryIfSugar } from "./ifSugar.ts";
+import { rejectDspLoop, tryIfSugar } from "./ifSugar.ts";
 import { tryIndex } from "./index.ts";
 import { tryOperator } from "./operators.ts";
-import { tryPrev } from "./prev.ts";
+import { prevPass } from "./prev.ts";
 
 export function sugarTransformer(checker: ts.TypeChecker): ts.TransformerFactory<ts.SourceFile> {
   return (context) => {
+    const tryPrev = prevPass(checker, context);
     const visit: ts.Visitor = (node) => {
-      const prev = tryPrev(checker, node, visit, context);
+      const prev = tryPrev(node, visit);
       if (prev !== undefined) return prev;
+      rejectDspLoop(checker, node);
       const guarded = tryIfSugar(checker, node, visit);
       if (guarded !== undefined) return guarded;
       const lowered = tryOperator(checker, node, visit);
