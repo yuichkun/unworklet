@@ -14,7 +14,7 @@
  * of the type ⟺ works break that guidance-dogfood F-11-types found.
  */
 
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { expect, test } from "vite-plus/test";
@@ -64,6 +64,33 @@ test("seedUnworkletDir writes tsconfig.json + empty worklets.d.ts idempotently",
     expect(readFileSync(path.join(root, ".unworklet/tsconfig.json"), "utf8")).toBe(
       GENERATED_TSCONFIG,
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("seedUnworkletDir leaves an unchanged tsconfig.json untouched, so a running dev server's watcher does not see a change and full-reload", () => {
+  const root = mkdtempSync(path.join(import.meta.dirname, ".seed-test-mtime-"));
+  try {
+    seedUnworkletDir(root);
+    const tsconfig = path.join(root, ".unworklet/tsconfig.json");
+    const past = new Date("2020-01-01T00:00:00Z");
+    utimesSync(tsconfig, past, past);
+    seedUnworkletDir(root);
+    expect(statSync(tsconfig).mtimeMs).toBe(past.getTime());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("seedUnworkletDir rewrites a tsconfig.json whose content differs from the generated one", () => {
+  const root = mkdtempSync(path.join(import.meta.dirname, ".seed-test-stale-"));
+  try {
+    seedUnworkletDir(root);
+    const tsconfig = path.join(root, ".unworklet/tsconfig.json");
+    writeFileSync(tsconfig, "{}\n");
+    seedUnworkletDir(root);
+    expect(readFileSync(tsconfig, "utf8")).toBe(GENERATED_TSCONFIG);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
