@@ -191,7 +191,7 @@ export function finalize(ctx: CaptureContext): CapturedGraph {
 const astPayload: unique symbol = Symbol("unworklet.astPayload");
 
 type WrappedNode<T extends ScalarType | "f32x4"> = Node<T> & {
-  readonly [astPayload]: AstNode;
+  [astPayload]: AstNode;
 };
 
 /**
@@ -204,8 +204,16 @@ const nodePrototype: Record<string, unknown> = {};
 
 export function wrapAst<T extends ScalarType | "f32x4">(node: AstNode): Node<T> {
   const wrapped = Object.create(nodePrototype) as WrappedNode<T>;
-  Object.defineProperty(wrapped, astPayload, { value: node, enumerable: false });
+  Object.defineProperty(wrapped, astPayload, { value: node, enumerable: false, writable: true });
   return wrapped;
+}
+
+/**
+ * Point an existing `Node` at a different AST from now on. Expressions already
+ * built from the Node keep the AST they captured.
+ */
+export function rebindAst(node: Node<ScalarType | "f32x4">, ast: AstNode): void {
+  (node as WrappedNode<ScalarType | "f32x4">)[astPayload] = ast;
 }
 
 export function unwrapAst(node: Node<ScalarType | "f32x4">): AstNode {

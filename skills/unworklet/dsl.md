@@ -443,6 +443,31 @@ event<T>({ to:   "main"; name; capacity?: Capacity; payloadCapacity?: number }) 
 
 - Inbound (`from: "main"`): worklet handles with `.onReceive(handler)`. —
   [cite: packages/core/src/dsl/declarations.ts :: `function eventFromMain<`]
+- **Handler timing (`onReceive` and MIDI `onEvent`):** every handler runs at the
+  start of the block, before the rest of `process`, wherever it is registered in
+  `process`. Each port is drained once per block; for each queued message, all
+  handlers registered on that port run in registration order. —
+  [cite: packages/core/src/compile/emit.ts :: `const onReceiveByMessage = new Map<string, AstNode[]>();`]
+  - Register handlers at the top level of `process`, or in a method it calls.
+    Registering one inside `forSample`, `forIndex`, `everyNSamples`, or another
+    handler throws at capture (`scope-violation`). —
+    [cite: packages/core/src/dsl/declarations.ts :: `function checkHandlerRegistrationScope(`]
+  - Read state and buffers inside the handler body. A handler that uses a
+    `.read()` value taken outside its own body fails the build
+    (`handler-outer-read`): the handler runs before that read. —
+    [cite: packages/core/src/compile/analyze.ts :: `function checkHandlerOuterRead(`]
+
+    ```ts
+    // Fails the build (handler-outer-read): `current` is read after the handler runs
+    const current = count.read();
+    bump.onReceive(() => count.write(current.add(1)));
+    // Builds: the handler reads `count` itself
+    bump.onReceive(() => count.write(count.read().add(1)));
+    ```
+
+  - A payload field is only valid inside its own handler body
+    (`handler-field-escape`). Copy it into a state or buffer to use it elsewhere.
+
 - Outbound (`to: "main"`): worklet sends with `.emitIf(cond, payload)` only —
   there is no bare `.emit(payload)` on the worklet-side handle (calling it
   throws `TypeError: emit is not a function`). Use `port.emitIf(bool(true), p)`
@@ -482,7 +507,9 @@ event<T>({ to:   "main"; name; capacity?: Capacity; payloadCapacity?: number }) 
   that is only forwarded stays on the f32 wire and arrives as numeric 0/1.
   Use `bool(f.on)` in the outbound payload when the receiver needs a JavaScript
   boolean, or consume the inbound field in a boolean position such as
-  `emitIf(f.on, ...)`.
+  `emitIf(f.on, ...)`. A `boolean` field may also be used as a number with
+  `f32(f.on)` (0 or 1), in the same handler or another one, before or after
+  its boolean uses. — [cite: packages/core/src/dsl/payload-field.ts :: `export function sealInboundFieldBool(`]
 
 ### MIDI ports — `event.midi`
 
