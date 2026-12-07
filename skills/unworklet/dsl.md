@@ -176,6 +176,15 @@ Rewritten by the **object's** type:
 | `buf[i] = v`                                      | `buf.write(i, v)`         | buffer             |
 
 A write is an assignment whose LHS is an element access. — [cite: packages/lang/src/passes/index.ts :: `export function tryIndex(`]
+Like any JavaScript assignment it evaluates to the written value, so a chained
+`out.left[i] = out.right[i] = y` writes `y` to both channels.
+
+The object is classified by the type it resolves to, so a value annotated with
+an alias (`type Sample = Node<"f32">`), a generic constrained to a DSP type
+(`<T extends Node<"f32">>`) or an intersection with one
+(`Node<"f32"> & { tag?: never }`) lowers exactly like `Node<"f32">`. An array of
+handles is an ordinary array: in `lines[c][i]`, `lines[c]` is plain array
+indexing and the `[i]` on the buffer it returns is the sugar. — [cite: packages/lang/src/classify.ts :: `function brandOf(`]
 
 ### Bare-state read (`packages/lang/src/passes/bareState.ts`)
 
@@ -209,6 +218,11 @@ Buffer indices in these writes accept the same arithmetic, index-access, and
 bare-state sugar as unconditional writes, including `buf[i + 1] = value` and
 `buf.write(i + 1, value)`. A symmetric buffer `if`/`else` must use the same buffer
 and index expression in both branches.
+
+The condition may compare against the state it guards:
+`if (note == held) held.write(-1)` lowers to
+`held.write(select(eq(note, held.read()), -1, held.read()))`, and `held` read in
+either branch is still the state. — [cite: packages/lang/src/classify.ts :: `function typeAtLocation(`]
 
 — [cite: packages/lang/src/passes/ifSugar.ts :: `export function tryIfSugar(`]
 
