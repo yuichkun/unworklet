@@ -762,11 +762,9 @@ export function lower(source: string, options: LowerOptions = {}): string {
   // at its top level (`tanh.uwk.ts` calling `tanh`, `onepole.uwk.ts` importing
   // `onepole`), which is a duplicate declaration and fails to load. Suffix it,
   // as a reserved-word filename is, so it still points back at the file.
-  const moduleBindings = new Set([
-    ...used,
-    ...[...generatedAliases.values()].map((alias) => alias.text),
-    ...importBoundNames(userImports),
-  ]);
+  // Generated `__uwk_*` aliases are unique names the printer renames around
+  // every other binding, the export included, so they never force a suffix.
+  const moduleBindings = new Set([...used, ...importBoundNames(userImports)]);
   let exportName = options.exportName;
   while (exportName !== undefined && moduleBindings.has(exportName)) exportName += "Processor";
   const exported = makeDefineProcessor(allDeclarations, processBody!, optionsArg, exportName);
