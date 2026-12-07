@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -63,7 +63,13 @@ export const seedUnworkletDir = (root: string): void => {
   try {
     const outDir = path.join(root, ".unworklet");
     mkdirSync(outDir, { recursive: true });
-    writeFileSync(path.join(outDir, "tsconfig.json"), GENERATED_TSCONFIG);
+    const tsconfig = path.join(outDir, "tsconfig.json");
+    // Only on change: a running dev server treats any write to a path ending in
+    // `tsconfig.json` as a config change and full-reloads the page, so another
+    // process's build or type-check must not touch an identical file.
+    if (!existsSync(tsconfig) || readFileSync(tsconfig, "utf8") !== GENERATED_TSCONFIG) {
+      writeFileSync(tsconfig, GENERATED_TSCONFIG);
+    }
     const witness = path.join(outDir, "worklets.d.ts");
     if (!existsSync(witness)) writeFileSync(witness, "");
   } catch {
