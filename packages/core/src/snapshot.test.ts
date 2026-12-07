@@ -113,6 +113,26 @@ test("inspect decodes values per slot kind", () => {
   expect(r.slots.wave).toEqual({ kind: "buffer", type: "f32", length: 4, head: [1, 2, 3, 4] });
 });
 
+test("inspect types each state value by its scalar type, i64 as bigint", () => {
+  const blob = encodeSnapshot("schemaX", null, [
+    { name: "ticks", kind: "state", type: "i64", data: encodeScalar("i64", 3n) },
+  ]);
+  const slot = inspectSnapshot(blob).slots.ticks;
+  expect(slot).toEqual({ kind: "state", type: "i64", value: 3n });
+  if (slot?.kind === "state" && slot.type === "i64") {
+    const ticks: bigint = slot.value;
+    expect(ticks + 1n).toBe(4n);
+  }
+  if (slot?.kind === "state" && slot.type === "f32") {
+    const level: number = slot.value;
+    expect(level).toBeTypeOf("number");
+  }
+  if (slot?.kind === "state" && slot.type === "bool") {
+    const armed: boolean = slot.value;
+    expect(armed).toBeTypeOf("boolean");
+  }
+});
+
 test("runMigrations: hash already current → no-op (applied empty)", () => {
   const blob = encodeSnapshot("current", null, [
     { name: "x", kind: "state", type: "i32", data: encodeScalar("i32", 1) },

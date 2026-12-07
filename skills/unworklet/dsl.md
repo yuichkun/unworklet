@@ -972,6 +972,11 @@ saved element type and byte length to match the destination declaration; incompa
 slots are skipped. This also applies to offline restore. Use a migration to convert
 values when changing a slot's type.
 
+Closing an `AudioContext` stops its audio thread, so a pending `snapshot()` rejects
+and a pending `restore()` resolves `{ ok: false }`; later calls on that node settle
+the same way at once. An `OfflineAudioContext` that finished rendering also reports
+`"closed"`, but its nodes keep answering `snapshot()` and `restore()`. — [cite: packages/core/src/client.ts :: `const realtime = !("startRendering" in context);`]
+
 Live restore validates slots before setting accepted native AudioParam values and
 committing persistent state. Scheduled automation and modulation connections remain
 active; restoring saved scalar values does not rewind an automation timeline.
@@ -987,6 +992,10 @@ Pure, non-realtime blob decode — needs no `AudioContext` or live node.
 `InspectionResult = { version; schemaHash; profile; processorId; slots }`.
 `processorId` is the identity a v2 blob carries, `null` for an id-less or v1
 blob. — [cite: packages/core/src/client.ts :: `export function inspect(`], [cite: packages/core/src/types.ts :: `export type InspectionResult =`]
+
+A state slot is `{ kind: "state"; type; value }`, and `value` follows `type`:
+`number` for `f32` / `f64` / `i32`, `bigint` for `i64`, `boolean` for `bool`.
+Narrow on `type` before using `value` as a number. — [cite: packages/core/src/types.ts :: `{ [T in ScalarType]: { kind: "state"; type: T; value: ScalarOf<T> } }[ScalarType]`]
 
 Buffer inspection reports logical element counts and a preview of up to 64
 elements. Boolean buffers use `0` and `1` at their declared indexes. Migration

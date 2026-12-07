@@ -234,11 +234,8 @@ export function inspectSnapshot(blob: Uint8Array): InspectionResult {
     if (s.kind === "param") {
       slots[s.name] = { kind: "param", value: Number(decodeScalar("f32", s.data)) };
     } else if (s.kind === "state") {
-      slots[s.name] = {
-        kind: "state",
-        type: s.type as ScalarType,
-        value: decodeScalar(s.type as ScalarType, s.data) as number | boolean,
-      };
+      const type = s.type as ScalarType;
+      slots[s.name] = { kind: "state", type, value: decodeScalar(type, s.data) } as SlotInspection;
     } else {
       const arr = decodeTypedArray(s.type, s.data);
       const head: number[] = [];

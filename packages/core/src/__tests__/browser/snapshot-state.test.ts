@@ -1,4 +1,5 @@
 import { expect, test } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 import { createNode, inspectSnapshot, replaceProcessor } from "../../index.ts";
 import automationProcessor from "./fixtures/restore-automation.processor.ts?worklet";
 import oldProcessor from "./fixtures/snapshot-old.processor.ts?worklet";
@@ -107,5 +108,48 @@ test("restore preserves scheduled steps, a-rate ramps and connected modulation w
   } finally {
     node.dispose();
     modulation.disconnect();
+  }
+});
+
+const settleWithin = (promise: Promise<unknown>, ms = 2000): Promise<unknown> =>
+  Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve("pending"), ms))]);
+
+test("AudioContext.close settles pending and later snapshot / restore calls", async () => {
+  const ctx = new AudioContext({ sampleRate: 48000 });
+  // Chromium starts a realtime context suspended until a user gesture.
+  await userEvent.click(document.body);
+  await ctx.resume();
+  const node = await createNode(ctx, oldProcessor);
+  try {
+    const blob = await node.snapshot();
+    expect((await node.restore(blob)).ok).toBe(true);
+    const inflight = node.restore(blob);
+    await ctx.close();
+    expect(await settleWithin(inflight)).toMatchObject({
+      ok: false,
+      error: { step: "restore", message: expect.stringMatching(/closed/) },
+    });
+    await expect(settleWithin(node.snapshot())).rejects.toThrow(/closed/);
+    expect(await settleWithin(node.restore(blob))).toMatchObject({
+      ok: false,
+      error: { step: "restore", message: expect.stringMatching(/closed/) },
+    });
+  } finally {
+    node.dispose();
+  }
+});
+
+test("snapshot and restore keep working after an OfflineAudioContext finishes rendering", async () => {
+  const ctx = new OfflineAudioContext(1, 128, 48000);
+  const node = await createNode(ctx, oldProcessor);
+  try {
+    node.outputs.main!.connect(ctx.destination);
+    await ctx.startRendering();
+    expect(ctx.state).toBe("closed");
+    const blob = await node.snapshot();
+    expect(inspectSnapshot(blob).slots.value).toEqual({ kind: "state", type: "f32", value: 1 });
+    expect((await node.restore(blob)).ok).toBe(true);
+  } finally {
+    node.dispose();
   }
 });

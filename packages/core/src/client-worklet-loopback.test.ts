@@ -210,6 +210,8 @@ const installLoopback = (wasmBytes: Uint8Array, opts: LoopbackOptions): Loopback
   const context = {
     sampleRate: 48000,
     audioWorklet: { addModule: (_url: string) => Promise.resolve() },
+    addEventListener: () => {},
+    removeEventListener: () => {},
   };
 
   return {

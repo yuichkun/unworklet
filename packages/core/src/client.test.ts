@@ -85,6 +85,7 @@ type MockGainNode = {
 
 type MockHarness = {
   context: {
+    stateListeners: Set<() => void>;
     audioWorklet: { addModule: (url: string) => Promise<void> };
     createGain: () => MockGainNode;
   };
@@ -134,7 +135,15 @@ const installMockGlobals = (
   // outgoing edges so input-proxy tests can observe routing without a real
   // Web Audio engine.
   const createdGains: MockGainNode[] = [];
+  const stateListeners = new Set<() => void>();
   const context = {
+    stateListeners,
+    addEventListener(type: string, listener: () => void): void {
+      if (type === "statechange") stateListeners.add(listener);
+    },
+    removeEventListener(type: string, listener: () => void): void {
+      if (type === "statechange") stateListeners.delete(listener);
+    },
     audioWorklet: {
       addModule(url: string): Promise<void> {
         addModuleCalls.push(url);
@@ -3748,6 +3757,76 @@ test("processorerror while a restore() is pending settles it as ok:false (no han
     h.fireProcessorError("boom"); // audio thread died → it will never respond
     const result = await p;
     expect(result.ok).toBe(false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+const setContextState = (h: MockHarness, state: AudioContextState): void => {
+  Object.assign(h.context, { state });
+  for (const listener of h.context.stateListeners) listener();
+};
+
+test("AudioContext close settles pending snapshot / restore and every later call", async () => {
+  const h = installMockGlobals(new Uint8Array([0, 1, 2]));
+  try {
+    const node = await startCreate(
+      () => createNode(h.context as never, makeMockProcessor()),
+      h.fireReady,
+    );
+    const blob = encodeSnapshot("test", null, [
+      { name: "gain", kind: "state", type: "f32", data: encodeScalar("f32", 0.5) },
+    ]);
+    const pendingSnapshot = node.snapshot();
+    const pendingRestore = node.restore(blob);
+    setContextState(h, "suspended");
+    setContextState(h, "closed");
+    await expect(pendingSnapshot).rejects.toThrow(/AudioContext was closed/);
+    expect(await pendingRestore).toMatchObject({
+      ok: false,
+      error: { step: "restore", message: expect.stringMatching(/AudioContext was closed/) },
+    });
+    const posted: unknown[] = [];
+    h.lastNode!.port.postMessage = (m: unknown) => posted.push(m);
+    await expect(node.snapshot()).rejects.toThrow(/after the AudioContext was closed/);
+    expect(await node.restore(blob)).toEqual({
+      ok: false,
+      error: {
+        step: "restore",
+        message: "restore() called after the AudioContext was closed",
+        cause: undefined,
+      },
+      applied: [],
+      restored: 0,
+      skipped: [],
+      missing: [],
+    });
+    expect(posted).toEqual([]);
+    node.dispose();
+    expect(h.context.stateListeners.size).toBe(0);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("an OfflineAudioContext closed by finished rendering still answers snapshot", async () => {
+  const h = installMockGlobals(new Uint8Array([0, 1, 2]));
+  try {
+    Object.assign(h.context, { startRendering: () => {} });
+    const node = await startCreate(
+      () => createNode(h.context as never, makeMockProcessor()),
+      h.fireReady,
+    );
+    const posted: unknown[] = [];
+    h.lastNode!.port.postMessage = (m: unknown) => posted.push(m);
+    const p = node.snapshot();
+    const req = findPosted(posted, "snapshot-request")!;
+    for (const l of h.lastNode!.port.__listeners) {
+      l({
+        data: { kind: "snapshot-response", requestId: req["requestId"], slots: [] },
+      } as MessageEvent);
+    }
+    expect(decodeSnapshot(await p).slots).toEqual([]);
   } finally {
     h.cleanup();
   }
