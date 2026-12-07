@@ -758,12 +758,18 @@ export function lower(source: string, options: LowerOptions = {}): string {
   for (const name of statementBoundNames(declarations)) used.delete(name);
   const importDecl = makeCoreImport([...used].sort(), coreModule, generatedAliases);
   const optionsArg = makeOptionsArg(migrationsArg, optionsObject);
-  const exported = makeDefineProcessor(
-    allDeclarations,
-    processBody!,
-    optionsArg,
-    options.exportName,
-  );
+  // A filename-derived export name can match a name this module already binds
+  // at its top level (`tanh.uwk.ts` calling `tanh`, `onepole.uwk.ts` importing
+  // `onepole`), which is a duplicate declaration and fails to load. Suffix it,
+  // as a reserved-word filename is, so it still points back at the file.
+  const moduleBindings = new Set([
+    ...used,
+    ...[...generatedAliases.values()].map((alias) => alias.text),
+    ...importBoundNames(userImports),
+  ]);
+  let exportName = options.exportName;
+  while (exportName !== undefined && moduleBindings.has(exportName)) exportName += "Processor";
+  const exported = makeDefineProcessor(allDeclarations, processBody!, optionsArg, exportName);
 
   const lowered = ts.factory.updateSourceFile(sf, [...userImports, importDecl, exported]);
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });

@@ -833,7 +833,10 @@ process(() => {
 ```
 
 Publishing such a library: declare `@unworklet/core` as a `peerDependency` (never
-bundle a second copy).
+bundle a second copy), and ship the `.uwk.ts` source. A processor imports it by a
+package specifier (`import { onepole } from "dsp-lib/onepole.uwk.ts"`), resolved
+through `node_modules` and the package's `exports` as Node resolves it.
+[cite: packages/lang/src/materialize-lowered.ts :: `const resolveUwkSpecifier = (spec: string, importer: string): string => {`]
 
 ---
 
@@ -855,7 +858,10 @@ import stereoGain from "./stereo-gain.uwk.ts?worklet"; // primary
 // or: import stereoGain from "./stereo-gain.processor.ts?worklet";
 ```
 
-The export name is the filename camel-cased (`noise-drive.uwk.ts` → `noiseDrive`).
+The export name is the filename camel-cased (`noise-drive.uwk.ts` → `noiseDrive`). When that
+name is already bound in the module — a reserved word, a DSL function the file calls
+(`tanh.uwk.ts`), or a name it imports (`onepole.uwk.ts` importing `onepole`) — it gets a
+`Processor` suffix (`tanhProcessor`). [cite: packages/lang/src/lower.ts :: `while (exportName !== undefined && moduleBindings.has(exportName)) exportName += "Processor";`]
 
 ### `createNode(context, processor, options?)`
 

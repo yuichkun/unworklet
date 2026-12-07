@@ -1196,6 +1196,117 @@ process(() => {
   }
 });
 
+test("a filename that names a DSL function the processor calls still yields a loadable module", async () => {
+  // `tanh.uwk.ts` derived the export name `tanh`, beside the injected
+  // `import { tanh } from "@unworklet/core"` — a duplicate declaration.
+  dir = mkdtempSync(path.join(LANG, ".mat-core-name-"));
+  const src = path.join(dir, "tanh.uwk.ts");
+  writeFileSync(
+    src,
+    `const input = audioInput({ channels: 1, name: "main" });
+const out = audioOutput({ channels: 1, name: "main" });
+process(() => {
+  forSample((i) => {
+    out.ch(0)[i] = tanh(input.ch(0)[i] * 2);
+  });
+});`,
+  );
+  // In a child Node: Vitest's own module transform tolerates the duplicate
+  // declaration, as Vite's dev SSR does, so only a real import shows it.
+  const temp = await materializeLowered(src, new Map(), new Set(), cleanup);
+  const { code, output } = importWithoutTypeStripping(temp);
+  expect(code, output).toBe(0);
+});
+
+test("a filename that names a binding the processor imports still yields a loadable module", async () => {
+  dir = mkdtempSync(path.join(LANG, ".mat-import-name-"));
+  writeFileSync(
+    path.join(dir, "dsp.uwk.ts"),
+    `export const onepole = defineSubgraph((coef: Node<"f32">) => {
+  const z1 = state.f32(0).named("z1");
+  return { tick: (x: Node<"f32">) => { const y = z1 + (x - z1) * coef; z1.write(y); return y; } };
+});`,
+  );
+  const src = path.join(dir, "onepole.uwk.ts");
+  writeFileSync(
+    src,
+    `import { onepole } from "./dsp.uwk.ts";
+const input = audioInput({ channels: 1, name: "main" });
+const out = audioOutput({ channels: 1, name: "main" });
+const lpf = instantiate(onepole, f32(0.2), { name: "lpf" });
+process(() => {
+  forSample((i) => {
+    out.ch(0)[i] = lpf.tick(input.ch(0)[i]);
+  });
+});`,
+  );
+  // In a child Node: Vitest's own module transform tolerates the duplicate
+  // declaration, as Vite's dev SSR does, so only a real import shows it.
+  const temp = await materializeLowered(src, new Map(), new Set(), cleanup);
+  const { code, output } = importWithoutTypeStripping(temp);
+  expect(code, output).toBe(0);
+});
+
+test("a subgraph library imported from a package is resolved through node_modules, as dev and tsc resolve it", async () => {
+  dir = mkdtempSync(path.join(LANG, ".mat-package-lib-"));
+  const lib = path.join(dir, "node_modules", "dsp-lib");
+  mkdirSync(lib, { recursive: true });
+  writeFileSync(
+    path.join(lib, "package.json"),
+    JSON.stringify({
+      name: "dsp-lib",
+      type: "module",
+      exports: { "./onepole.uwk.ts": "./src/onepole.uwk.ts" },
+    }),
+  );
+  mkdirSync(path.join(lib, "src"));
+  writeFileSync(
+    path.join(lib, "src", "onepole.uwk.ts"),
+    `export const onepole = defineSubgraph((coef: Node<"f32">) => {
+  const z1 = state.f32(0).named("z1");
+  return { tick: (x: Node<"f32">) => { const y = z1 + (x - z1) * coef; z1.write(y); return y; } };
+});`,
+  );
+  const src = path.join(dir, "synth.uwk.ts");
+  writeFileSync(
+    src,
+    `import { onepole } from "dsp-lib/onepole.uwk.ts";
+const input = audioInput({ channels: 1, name: "main" });
+const out = audioOutput({ channels: 1, name: "main" });
+const lpf = instantiate(onepole, f32(0.2), { name: "lpf" });
+process(() => {
+  forSample((i) => {
+    out.ch(0)[i] = lpf.tick(input.ch(0)[i]);
+  });
+});`,
+  );
+  // In a child Node: inside Vitest the package's temp is loaded natively while
+  // the importer is transformed, so each would see its own `@unworklet/core`.
+  const temp = await materializeLowered(src, new Map(), new Set(), cleanup);
+  const { code, output } = importWithoutTypeStripping(temp);
+  expect(code, output).toBe(0);
+});
+
+test("a package .uwk.ts specifier that does not resolve names the specifier and the importer", async () => {
+  dir = mkdtempSync(path.join(LANG, ".mat-package-missing-"));
+  const src = path.join(dir, "synth.uwk.ts");
+  writeFileSync(
+    src,
+    `import { onepole } from "no-such-lib/onepole.uwk.ts";
+const input = audioInput({ channels: 1, name: "main" });
+const out = audioOutput({ channels: 1, name: "main" });
+const lpf = instantiate(onepole, f32(0.2), { name: "lpf" });
+process(() => {
+  forSample((i) => {
+    out.ch(0)[i] = lpf.tick(input.ch(0)[i]);
+  });
+});`,
+  );
+  await expect(loadUwkProcessor(src)).rejects.toThrow(
+    /synth\.uwk\.ts imports "no-such-lib\/onepole\.uwk\.ts", which does not resolve/,
+  );
+});
+
 test("a genuine eager cycle names the files, not a temp that no longer exists", () => {
   // The cycle report was removed along with the naming that made a mutual eager
   // import legible. What a user got instead was `ReferenceError: Cannot access

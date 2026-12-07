@@ -364,6 +364,40 @@ const loadedIndirectHelpers = new Map<string, string>();
 const pendingIndirectHelpers = new Map<string, string>();
 
 /**
+ * The file a `.uwk.ts` specifier in `importer` names. A path is resolved against
+ * the importer; anything else names a package (a published subgraph library),
+ * and is resolved by Node's rules — `node_modules` and `exports` — the way the
+ * dev server and the type checker already resolve it. TypeScript does the
+ * lookup, with the lowering's own options, because Node's resolver will not hand
+ * back a `.ts` file it cannot load.
+ */
+const resolveUwkSpecifier = (spec: string, importer: string): string => {
+  const file = modulePath(spec);
+  if (file.startsWith("./") || file.startsWith("../") || path.isAbsolute(file)) {
+    return path.resolve(path.dirname(importer), file);
+  }
+  const resolved = ts.resolveModuleName(
+    file,
+    importer,
+    COMPILER_OPTIONS,
+    ts.sys,
+    undefined,
+    undefined,
+    // The temps are ES modules, so the package's `import` conditions apply.
+    ts.ModuleKind.ESNext,
+  ).resolvedModule;
+  if (resolved === undefined) {
+    throw new Error(
+      `@unworklet/lang: ${path.basename(importer)} imports "${spec}", which does not resolve ` +
+        `from ${path.dirname(importer)}. A package specifier is looked up in node_modules ` +
+        `through the package's "exports", as Node would; check the package is installed and ` +
+        `exports that path.`,
+    );
+  }
+  return path.resolve(resolved.resolvedFileName);
+};
+
+/**
  * Lower `sourcePath` to a temp sibling and recursively lower the transitive
  * `.uwk.ts` imports it makes — a processor importing a subgraph from a sibling
  * library `.uwk.ts` — rewriting each importer's specifier to point at the lowered
@@ -447,7 +481,7 @@ export const materializeLowered = async (
   for (const { spec, lazy } of uwkImportRefs(emitted)) {
     // The file part only — a sibling can be imported as `"./voice.uwk.ts?rev=1"`,
     // and the query belongs to the specifier, not to the path on disk.
-    const target = path.resolve(dir, modulePath(spec));
+    const target = resolveUwkSpecifier(spec, sourcePath);
     // An eager edge back into something still being materialized is a real cycle
     // — reported here, where both files can be named, rather than left to ESM.
     if (!lazy && inProgress.has(target)) {
