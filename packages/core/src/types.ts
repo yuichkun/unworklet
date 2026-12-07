@@ -1152,7 +1152,7 @@ export type ReplaceResult<New> = (RestoreOk | RestoreFailure) & {
 };
 
 export type SlotInspection =
-  | { kind: "state"; type: ScalarType; value: number | boolean }
+  | { [T in ScalarType]: { kind: "state"; type: T; value: ScalarOf<T> } }[ScalarType]
   | { kind: "param"; value: number }
   | { kind: "buffer"; type: BufferElementType; length: number; head: number[] };
 

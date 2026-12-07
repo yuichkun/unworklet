@@ -1784,6 +1784,16 @@ export async function createNode<C>(
     rejectAllPending("the audio thread reported a failure (processorerror)");
   };
   node.addEventListener("processorerror", onProcessorErrorSettle);
+  // `close()` stops a realtime context's audio thread, so the worklet never answers
+  // again. An OfflineAudioContext also reports "closed" once rendering ends, yet its
+  // worklet keeps answering port messages.
+  const realtime = !("startRendering" in context);
+  const contextClosed = (): boolean => realtime && context.state === "closed";
+  const onContextStateChange = (): void => {
+    if (contextClosed())
+      rejectAllPending("the AudioContext was closed before the worklet responded");
+  };
+  context.addEventListener("statechange", onContextStateChange);
   const captureParamSettings = (): ReadonlyMap<string, number> | undefined =>
     context.state === "suspended"
       ? new Map(Object.entries(params).map(([name, param]) => [name, param.value]))
@@ -1885,6 +1895,11 @@ export async function createNode<C>(
       // No worklet to answer a disposed node — reject rather than pend forever.
       return Promise.reject(new Error("unworklet: snapshot() called on a disposed node"));
     }
+    if (contextClosed()) {
+      return Promise.reject(
+        new Error("unworklet: snapshot() called after the AudioContext was closed"),
+      );
+    }
     const requestId = snapshotRequestSeq++;
     const profile = options?.profile;
     const settings = captureParamSettings();
@@ -1920,6 +1935,20 @@ export async function createNode<C>(
         error: {
           step: "restore",
           message: "restore() called on a disposed node",
+          cause: undefined,
+        },
+        applied: [],
+        restored: 0,
+        skipped: [],
+        missing: [],
+      };
+    }
+    if (contextClosed()) {
+      return {
+        ok: false,
+        error: {
+          step: "restore",
+          message: "restore() called after the AudioContext was closed",
           cause: undefined,
         },
         applied: [],
@@ -2055,6 +2084,7 @@ export async function createNode<C>(
       node.port.removeEventListener("message", onSnapshotMessage);
       node.removeEventListener("processorerror", onErrorProcessor);
       node.removeEventListener("processorerror", onProcessorErrorSettle);
+      context.removeEventListener("statechange", onContextStateChange);
       errorSubscribers.clear();
       for (const subs of stateSubscribers.values()) subs.clear();
       for (const subs of eventSubscribers.values()) subs.clear();

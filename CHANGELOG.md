@@ -60,6 +60,14 @@ This project is pre-1.0: the minor is the breaking-change axis, matching npm's
   frequency needs at least one full cycle in the channel; 0 Hz still reads the
   absolute mean.
 
+- **`inspect()` types a state slot's `value` by its `type`.** It was
+  `number | boolean` for every state slot, but an `i64` slot decodes to a
+  `bigint`. `value` is now `number` for `f32` / `f64` / `i32`, `bigint` for
+  `i64` and `boolean` for `bool`, so code that assigns an unnarrowed `value` to
+  `number | boolean` no longer compiles. Narrow on `slot.type` first (for
+  example `if (slot.type !== "i64") use(slot.value)`), or widen the receiving
+  type to `number | bigint | boolean`.
+
 ### Added
 
 - `renderOffline` result `diagnostics` reports `undeliveredEvents`,
@@ -98,6 +106,12 @@ This project is pre-1.0: the minor is the breaking-change axis, matching npm's
   first `Node<T>` parameter, or `f32`, so an `i32` counter, an `f32` average of
   an `i32` input, or a `bool` result failed to build or wrote into a slot of
   the wrong type.
+
+- Closing a realtime `AudioContext` settles a node's pending `snapshot()` and
+  `restore()`: `snapshot()` rejects and `restore()` resolves `{ ok: false }`.
+  They used to wait forever, because the closed audio thread never replies.
+  Later calls on that node settle the same way at once. A finished
+  `OfflineAudioContext` keeps answering both.
 
 ### Docs
 
