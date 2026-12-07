@@ -389,7 +389,32 @@ test("`emitExpression(audioInRead)` lowers to the fixed WAT", async () => {
        (i32.add
         (i32.const 512)
         (i32.mul
-         (i32.const 4)
+         (block (result i32)
+          (local.set $0
+           (i32.const 4)
+          )
+          (local.set $0
+           (select
+            (i32.const 127)
+            (local.get $0)
+            (i32.gt_s
+             (local.get $0)
+             (i32.const 127)
+            )
+           )
+          )
+          (local.set $0
+           (select
+            (i32.const 0)
+            (local.get $0)
+            (i32.lt_s
+             (local.get $0)
+             (i32.const 0)
+            )
+           )
+          )
+          (local.get $0)
+         )
          (i32.const 4)
         )
        )
@@ -435,7 +460,32 @@ test("`emitExpression(paramAt)` lowers to the fixed WAT", async () => {
        (i32.add
         (i32.const 0)
         (i32.mul
-         (local.get $0)
+         (block (result i32)
+          (local.set $1
+           (local.get $0)
+          )
+          (local.set $1
+           (select
+            (i32.const 127)
+            (local.get $1)
+            (i32.gt_s
+             (local.get $1)
+             (i32.const 127)
+            )
+           )
+          )
+          (local.set $1
+           (select
+            (i32.const 0)
+            (local.get $1)
+            (i32.lt_s
+             (local.get $1)
+             (i32.const 0)
+            )
+           )
+          )
+          (local.get $1)
+         )
          (i32.const 4)
         )
        )
@@ -504,7 +554,32 @@ test("`emitStatement(audioOutWrite)` lowers to the fixed WAT", async () => {
        (i32.add
         (i32.const 0)
         (i32.mul
-         (i32.const 0)
+         (block (result i32)
+          (local.set $2
+           (i32.const 0)
+          )
+          (local.set $2
+           (select
+            (i32.const 127)
+            (local.get $2)
+            (i32.gt_s
+             (local.get $2)
+             (i32.const 127)
+            )
+           )
+          )
+          (local.set $2
+           (select
+            (i32.const 0)
+            (local.get $2)
+            (i32.lt_s
+             (local.get $2)
+             (i32.const 0)
+            )
+           )
+          )
+          (local.get $2)
+         )
          (i32.const 4)
         )
        )
