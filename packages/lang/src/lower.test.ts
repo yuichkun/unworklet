@@ -347,6 +347,26 @@ test("exportName changes only the export statement, not the processor body", () 
   expect(processorBody(named)).toBe(processorBody(def));
 });
 
+test.each([
+  ["a core import the lowering injects", STEREO_GAIN, "defineProcessor"],
+  ["a core import the source uses", STEREO_GAIN, "forSample"],
+  ["an authored import", `import { GAIN } from "./shared.ts";\n${STEREO_GAIN}`, "GAIN"],
+])(
+  "an exportName that collides with %s is suffixed so the module binds it once",
+  (_l, src, name) => {
+    const out = lower(src, { exportName: name });
+    expect(out).toContain(`export const ${name}Processor = defineProcessor(`);
+    expect(out).not.toMatch(new RegExp(`export const ${name} =`));
+  },
+);
+
+test("the suffixed exportName is itself checked for a collision", () => {
+  const src = `import { forSampleProcessor } from "./shared.ts";\n${STEREO_GAIN}`;
+  expect(lower(src, { exportName: "forSample" })).toContain(
+    "export const forSampleProcessorProcessor = defineProcessor(",
+  );
+});
+
 test("omitting exportName keeps the default export (lang golden compatibility)", () => {
   const out = lower(STEREO_GAIN);
   expect(out).toContain("export default defineProcessor(");

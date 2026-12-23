@@ -153,18 +153,22 @@ Ad-hoc: `unworklet-tsc --noEmit`.
 
 ### What it checks
 
-- **Drop-in `tsc`** — every `tsc` flag passes through unchanged (tests exercise `--noEmit`). No
-  tool-specific flags exist.
+- **Drop-in `tsc`** — every `tsc` flag passes through unchanged (tests exercise `--noEmit`,
+  `--project` / `-P`, and `-b`). No tool-specific flags exist.
 - **`.ts` files (including `.processor.ts`)** are checked exactly as `tsc` would.
 - **`.uwk.ts` files** get their sugar type-checked instead of being flagged as raw TS — plain
   `tsc` fails on the sugar (e.g. `a * b` on two `Node`s).
   [cite: packages/lang/src/unworklet-tsc.ts :: `return { languagePlugins: [createUwkLanguagePlugin(ts)] };`]
 - **Self-seeds `.unworklet/`** — before it hands anything to tsc, `unworklet-tsc` calls
-  `seedUnworkletDir` on the directory of the tsconfig being checked — the `--project` /
-  `-p` target, falling back to the one found from the cwd — which writes `.unworklet/tsconfig.json` (and an empty
-  `worklets.d.ts` if none exists yet). Safe as the first command on a fresh clone: no prior
-  `vite dev` / `vite build` needed. The seed is idempotent — a later Vite run overwrites the
-  same tsconfig content and fills in `worklets.d.ts`. [cite: packages/lang/src/unworklet-tsc.ts :: `seedUnworkletDir(projectDir);`]
+  `seedUnworkletDir` on the directory of every tsconfig being checked — the `--project` /
+  `-p` target, falling back to the one found from the cwd; with `-b` / `--build`, every project
+  the references reach — which writes `.unworklet/tsconfig.json` (and an empty
+  `worklets.d.ts` if none exists yet), then fills each project's `worklets.d.ts` from its
+  `.uwk.ts` processors. Safe as the first command on a fresh clone: no prior
+  `vite dev` / `vite build` needed. The seed is idempotent and leaves an unchanged
+  `tsconfig.json` untouched, so running it while `vite dev` is up does not reload the page.
+  Commands that check nothing (`--version`, `--help`, `--showConfig`, `--listFilesOnly`,
+  `-b --clean`) skip the processor pass. [cite: packages/lang/src/unworklet-tsc.ts :: `for (const dir of new Set(seedDirs)) seedUnworkletDir(dir);`] [cite: packages/lang/src/seed-unworklet-dir.ts :: `readFileSync(tsconfig, "utf8") !== GENERATED_TSCONFIG`]
 - Internally forces **`skipLibCheck: true`** so the injected authoring globals
   (`Node` / `event` / `process`) don't collide with `lib.dom` / `@types/node` as `Duplicate
 identifier`. Your `.uwk.ts` / `.ts` stay fully checked; only `.d.ts` lib/`@types` conflicts are

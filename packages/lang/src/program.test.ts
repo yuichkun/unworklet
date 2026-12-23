@@ -70,3 +70,16 @@ test.each([
 ])("resolves the module directory from %s without Node builtins", (url, directory) => {
   expect(fileUrlDirectory(url)).toBe(directory);
 });
+
+test.each([
+  ["a POSIX path", "/proj/src/synth.uwk.ts", "/proj/src"],
+  ["a forward-slash Windows path", "C:/proj/src/synth.uwk.ts", "C:/proj/src"],
+  [
+    "a backslash Windows path (what `path.resolve` returns there)",
+    "C:\\proj\\src\\synth.uwk.ts",
+    "C:/proj/src",
+  ],
+])("buildProgram places the input next to %s", (_label, sourcePath, dir) => {
+  const { sourceFile } = buildProgram(SAMPLE, { sourcePath });
+  expect(sourceFile.fileName).toBe(`${dir}/__uwk_input__.ts`);
+});

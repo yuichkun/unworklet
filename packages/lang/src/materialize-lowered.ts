@@ -364,6 +364,86 @@ const loadedIndirectHelpers = new Map<string, string>();
 const pendingIndirectHelpers = new Map<string, string>();
 
 /**
+ * The file a `.uwk.ts` specifier in `importer` names. A path is resolved against
+ * the importer; anything else names a package (a published subgraph library),
+ * and is resolved by Node's rules — `node_modules` and `exports` — the way the
+ * dev server and the type checker already resolve it. TypeScript does the
+ * lookup, with the lowering's own options, because Node's resolver will not hand
+ * back a `.ts` file it cannot load.
+ *
+ * `noDtsResolution` drops the `types` condition and declaration files from the
+ * lookup. TypeScript otherwise always matches `types`, so a package exporting
+ * `{ types: "./x.d.ts", import: "./x.uwk.ts" }` would hand back the declarations
+ * — what the checker wants, not the module Node runs. (It is the option
+ * TypeScript's own go-to-source-definition resolves with.)
+ */
+const resolveUwkSpecifier = (spec: string, importer: string): string => {
+  const file = modulePath(spec);
+  if (file.startsWith("./") || file.startsWith("../") || path.isAbsolute(file)) {
+    return path.resolve(path.dirname(importer), file);
+  }
+  const resolved = ts.resolveModuleName(
+    file,
+    importer,
+    { ...COMPILER_OPTIONS, noDtsResolution: true },
+    ts.sys,
+    undefined,
+    undefined,
+    // The temps are ES modules, so the package's `import` conditions apply.
+    ts.ModuleKind.ESNext,
+  ).resolvedModule;
+  if (resolved === undefined) {
+    throw new Error(
+      `@unworklet/lang: ${path.basename(importer)} imports "${spec}", which does not resolve ` +
+        `from ${path.dirname(importer)}. A package specifier is looked up in node_modules ` +
+        `through the package's "exports", as Node would; check the package is installed and ` +
+        `exports that path.`,
+    );
+  }
+  return path.resolve(resolved.resolvedFileName);
+};
+
+/** `temp` as a specifier an importer in `dir` can use. */
+const tempSpecifier = (dir: string, temp: string): string => {
+  const rel = path.relative(dir, temp).split(path.sep).join("/");
+  // The temp basename is a dotfile (`.x.<tag>.uwklowered.mjs`), so a same-dir
+  // `path.relative` yields a leading-dot name that Node would read as a bare
+  // specifier — force an explicit `./` (or keep an existing `../`).
+  return rel.startsWith("./") || rel.startsWith("../") ? rel : `./${rel}`;
+};
+
+/**
+ * Write the module a lazy `.uwk.ts` import gets when its target cannot be
+ * resolved or lowered, and return the specifier that points at it.
+ *
+ * A lazy target that fails is not this load's problem — Node would not have
+ * looked at it either until the import ran. But leaving the specifier alone
+ * would send that call to raw `.uwk.ts` (or a package that is not there) and the
+ * missing authoring globals, so it gets a module that states the real reason
+ * instead. Running the import is what surfaces it.
+ */
+const writeLazyFailure = async (
+  dir: string,
+  done: Map<string, string>,
+  cleanup: string[],
+  importer: string,
+  spec: string,
+  err: unknown,
+): Promise<string> => {
+  const temp = path.join(dir, `.${path.basename(modulePath(spec))}.${loadTag(done)}.uwkfailed.mjs`);
+  cleanup.push(temp);
+  const reason = err instanceof Error ? err.message : String(err);
+  await writeFile(
+    temp,
+    `throw new Error(${JSON.stringify(
+      `@unworklet/lang: ${path.basename(importer)} imports "${spec}" lazily, and that ` +
+        `module could not be lowered: ${reason}`,
+    )});\n`,
+  );
+  return tempSpecifier(dir, temp);
+};
+
+/**
  * Lower `sourcePath` to a temp sibling and recursively lower the transitive
  * `.uwk.ts` imports it makes — a processor importing a subgraph from a sibling
  * library `.uwk.ts` — rewriting each importer's specifier to point at the lowered
@@ -447,7 +527,16 @@ export const materializeLowered = async (
   for (const { spec, lazy } of uwkImportRefs(emitted)) {
     // The file part only — a sibling can be imported as `"./voice.uwk.ts?rev=1"`,
     // and the query belongs to the specifier, not to the path on disk.
-    const target = path.resolve(dir, modulePath(spec));
+    let target: string;
+    try {
+      target = resolveUwkSpecifier(spec, sourcePath);
+    } catch (err) {
+      if (!lazy) throw err;
+      // A lazy package import that does not resolve — an optional library that
+      // is not installed — is deferred like any other lazy failure below.
+      remap[spec] = await writeLazyFailure(dir, done, cleanup, sourcePath, spec, err);
+      continue;
+    }
     // An eager edge back into something still being materialized is a real cycle
     // — reported here, where both files can be named, rather than left to ESM.
     if (!lazy && inProgress.has(target)) {
@@ -469,29 +558,11 @@ export const materializeLowered = async (
     } catch (err) {
       for (const key of done.keys()) if (!reservedBefore.has(key)) done.delete(key);
       if (!lazy) throw err;
-      // A lazy target that cannot be lowered is not this load's problem — Node
-      // would not have looked at it either until the import ran. But leaving the
-      // specifier alone would send that call to raw `.uwk.ts` and the missing
-      // authoring globals, so it gets a module that states the real reason
-      // instead. Running the import is what surfaces it.
-      targetTemp = path.join(dir, `.${path.basename(target)}.${loadTag(done)}.uwkfailed.mjs`);
-      cleanup.push(targetTemp);
       inProgress.delete(target);
-      const reason = err instanceof Error ? err.message : String(err);
-      await writeFile(
-        targetTemp,
-        `throw new Error(${JSON.stringify(
-          `@unworklet/lang: ${path.basename(sourcePath)} imports "${spec}" lazily, and that ` +
-            `module could not be lowered: ${reason}`,
-        )});\n`,
-      );
+      remap[spec] = await writeLazyFailure(dir, done, cleanup, sourcePath, spec, err);
+      continue;
     }
-    let rel = path.relative(dir, targetTemp).split(path.sep).join("/");
-    // The temp basename is a dotfile (`.x.<tag>.uwklowered.mjs`), so a same-dir
-    // `path.relative` yields a leading-dot name that Node would read as a bare
-    // specifier — force an explicit `./` (or keep an existing `../`).
-    if (!rel.startsWith("./") && !rel.startsWith("../")) rel = `./${rel}`;
-    remap[spec] = rel;
+    remap[spec] = tempSpecifier(dir, targetTemp);
   }
   if (Object.keys(remap).length > 0) emitted = rewriteImportSpecifiers(emitted, remap);
   // A plain `./helper.ts` the author imported survives lowering as-is, so the

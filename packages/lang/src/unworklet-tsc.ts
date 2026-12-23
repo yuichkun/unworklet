@@ -31,43 +31,102 @@ import { seedUnworkletDir } from "./seed-unworklet-dir.ts";
 import { moduleSpecifiers } from "./uwk-imports.ts";
 import { witnessBlockSource, workletsDts } from "./worklet-dts.ts";
 
+const argv = process.argv.slice(2);
+
 /**
- * The directory whose `.unworklet/` this run owns. Both the seed and the witness
- * belong next to the tsconfig being checked, not next to the cwd: the generated
+ * What this invocation is about, read with tsc's own parsers so every spelling
+ * tsc accepts means the same thing here (`-P`, `--Project`, `-b`, …).
+ *
+ * `configs` are the tsconfigs tsc will check. Both the seed and the witness
+ * belong next to each of them, not next to the cwd: the generated
  * `.unworklet/tsconfig.json` is reached by the consumer's
  * `"extends": "./.unworklet/tsconfig.json"`, which resolves relative to that
- * tsconfig. With `--project sub/tsconfig.json` run from the repo root, seeding
- * the root would leave `sub/` unseeded and its witness empty.
+ * tsconfig, and a pre-pass over a different project than the one being checked
+ * leaves the checked one on the wildcard witness with real payload / state
+ * errors passing — the failure the pre-pass exists to prevent. In build mode
+ * that is every project the references reach.
+ *
+ * `typeChecks` is false for an invocation that prints and exits without
+ * checking a program (`--version`, `--help`, `--showConfig`, `-b --clean`, or
+ * arguments tsc rejects). tsc exits 0 on those whatever the processors say, so
+ * loading every processor first — and failing on one — would make a drop-in
+ * `tsc` behave like nothing else in the ecosystem.
  */
-const projectConfig = resolveProjectConfig(process.cwd(), process.argv.slice(2));
-const projectDir = projectConfig === undefined ? process.cwd() : path.dirname(projectConfig);
+function parseInvocation(cwd: string): { configs: string[]; typeChecks: boolean } {
+  if (ts.isBuildCommand(argv)) {
+    const { buildOptions, projects, errors } = ts.parseBuildCommand(argv.slice(1));
+    return {
+      configs: referenceClosure(projects.map((p) => configAt(path.resolve(cwd, p)))),
+      typeChecks: errors.length === 0 && !buildOptions.clean && !buildOptions.help,
+    };
+  }
+  const { options, errors } = ts.parseCommandLine(argv);
+  const config =
+    options.project === undefined
+      ? ts.findConfigFile(cwd, ts.sys.fileExists.bind(ts.sys))
+      : configAt(path.resolve(cwd, options.project));
+  const checksNothing =
+    options.version ||
+    options.help ||
+    options.all ||
+    options.init ||
+    options.showConfig ||
+    options.listFilesOnly;
+  return {
+    configs: config === undefined ? [] : [config],
+    typeChecks: errors.length === 0 && !checksNothing,
+  };
+}
 
-// Materialize `.unworklet/tsconfig.json` (+ empty `worklets.d.ts`) before tsc
-// reads any consumer tsconfig, so a cold checkout whose tsconfig
-// `"extends": "./.unworklet/tsconfig.json"` does not fail TS5083 before the
-// build ever runs. Idempotent — a subsequent `vite dev` / `vite build` re-seeds
-// the same file and (in the plugin's case) fills in `worklets.d.ts`.
-seedUnworkletDir(projectDir);
-
-/**
- * The tsconfig this invocation is actually about. `runTsc` honours `--project`
- * / `-p`, so a pre-pass that always searched from the cwd would populate (or
- * skip) a different project than the one being checked — leaving the checked
- * project on the wildcard witness with real payload / state errors passing,
- * which is the failure this pre-pass exists to prevent. A directory argument
- * means "the tsconfig.json inside it", matching tsc.
- */
-function resolveProjectConfig(cwd: string, argv: readonly string[]): string | undefined {
-  const i = argv.findIndex((a) => a === "--project" || a === "-p");
-  const explicit = i >= 0 ? argv[i + 1] : undefined;
-  if (explicit === undefined) return ts.findConfigFile(cwd, ts.sys.fileExists.bind(ts.sys));
-  const resolved = path.resolve(cwd, explicit);
+/** A project argument names a tsconfig, or a directory meaning the
+ * `tsconfig.json` inside it — matching tsc. */
+function configAt(resolved: string): string | undefined {
   if (ts.sys.directoryExists(resolved)) {
     const inDir = path.join(resolved, "tsconfig.json");
     return ts.sys.fileExists(inDir) ? inDir : undefined;
   }
   return ts.sys.fileExists(resolved) ? resolved : undefined;
 }
+
+/**
+ * The given build roots plus every project their `references` reach, as
+ * `tsc -b` builds them. Read from the raw JSON on purpose: `references` are not
+ * inherited through `extends`, and parsing the full config would trip over the
+ * very `extends: "./.unworklet/tsconfig.json"` this run has yet to seed.
+ */
+function referenceClosure(roots: readonly (string | undefined)[]): string[] {
+  const out: string[] = [];
+  const queue = roots.filter((r) => r !== undefined);
+  while (queue.length > 0) {
+    const config = queue.shift()!;
+    if (out.includes(config)) continue;
+    out.push(config);
+    const raw = ts.readConfigFile(config, ts.sys.readFile.bind(ts.sys));
+    const refs: unknown = raw.config?.references;
+    if (!Array.isArray(refs)) continue;
+    for (const ref of refs) {
+      if (typeof ref?.path !== "string") continue;
+      const resolved = ts.resolveProjectReferencePath({
+        path: path.resolve(path.dirname(config), ref.path),
+      });
+      if (ts.sys.fileExists(resolved)) queue.push(resolved);
+    }
+  }
+  return out;
+}
+
+const invocation = parseInvocation(process.cwd());
+
+// Materialize `.unworklet/tsconfig.json` (+ empty `worklets.d.ts`) before tsc
+// reads any consumer tsconfig, so a cold checkout whose tsconfig
+// `"extends": "./.unworklet/tsconfig.json"` does not fail TS5083 before the
+// build ever runs. Idempotent — a subsequent `vite dev` / `vite build` re-seeds
+// the same file and (in the plugin's case) fills in `worklets.d.ts`.
+const seedDirs =
+  invocation.configs.length === 0
+    ? [process.cwd()]
+    : invocation.configs.map((c) => path.dirname(c));
+for (const dir of new Set(seedDirs)) seedUnworkletDir(dir);
 
 /**
  * The blocks of an existing witness this run must not touch: everything it did
@@ -105,14 +164,6 @@ function blocksThisPassDoesNotOwn(witness: string, mine: ReadonlySet<string>): s
       return fs.existsSync(source);
     })
     .join("");
-}
-
-/** Whether this invocation type-checks anything. `tsc --version` / `--help` /
- * `--init` print and exit without reading a program, and always exit 0 — so
- * loading every processor first (and failing on one) makes a drop-in `tsc`
- * behave like nothing else in the ecosystem. */
-function isTypeCheckRun(argv: readonly string[]): boolean {
-  return !argv.some((a) => ["--version", "-v", "--help", "-h", "-?", "--init"].includes(a));
 }
 
 /**
@@ -176,12 +227,10 @@ function workletEntryPaths(fileNames: readonly string[]): Set<string> {
  * `.processor.ts` still get the (documented) build-then-typecheck order — which
  * is why those blocks are carried across rather than overwritten.
  */
-async function populateWorkletsWitness(tsconfigPath: string | undefined): Promise<void> {
-  if (tsconfigPath === undefined) return;
-  // Nothing to witness for an invocation that checks nothing, and loading every
-  // processor to answer `--version` is how a broken one came to fail a version
-  // probe.
-  if (!isTypeCheckRun(process.argv.slice(2))) return;
+async function populateWorkletsWitness(
+  tsconfigPath: string,
+  failures: Map<string, string>,
+): Promise<void> {
   const raw = ts.readConfigFile(tsconfigPath, (p) => fs.readFileSync(p, "utf8"));
   if (raw.error !== undefined) return; // let tsc surface the tsconfig error itself
   const parsed = ts.parseJsonConfigFileContent(raw.config, ts.sys, path.dirname(tsconfigPath));
@@ -189,7 +238,6 @@ async function populateWorkletsWitness(tsconfigPath: string | undefined): Promis
   const workletEntries = workletEntryPaths(parsed.fileNames);
 
   const entries: { source: string; ns: WorkletNamespace }[] = [];
-  const failures: { file: string; reason: string }[] = [];
   for (const file of uwkFiles) {
     try {
       const processor = await loadUwkProcessor(file);
@@ -204,26 +252,8 @@ async function populateWorkletsWitness(tsconfigPath: string | undefined): Promis
       // asked for a processor and this file is not one, which is precisely what
       // must not pass a typecheck.
       if (err instanceof NotAProcessorError && !workletEntries.has(path.resolve(file))) continue;
-      failures.push({ file, reason: err instanceof Error ? err.message : String(err) });
+      failures.set(file, err instanceof Error ? err.message : String(err));
     }
-  }
-  if (failures.length > 0) {
-    // Reported after tsc, so tsc's diagnostics come first: for a file that fails
-    // to load BECAUSE of a type error, tsc's account is the precise one and ours
-    // would only bury it. `runTsc` exits the process itself, and an `exit`
-    // listener is the supported way to raise a zero from there.
-    process.on("exit", (code) => {
-      for (const { file, reason } of failures) {
-        console.error(`\n${path.relative(process.cwd(), file)}: cannot be compiled.\n  ${reason}`);
-      }
-      console.error(
-        `\n@unworklet/lang: ${failures.length} processor(s) could not be compiled, so their ` +
-          `\`?worklet\` imports fall back to \`CompiledProcessor<unknown>\` and real payload / ` +
-          `state / event errors in code that uses them go unreported. Failing the run rather ` +
-          `than passing on a witness that is known to be incomplete.\n`,
-      );
-      if (code === 0) process.exitCode = 1;
-    });
   }
 
   // Next to the tsconfig being checked — the same directory `seedUnworkletDir`
@@ -239,7 +269,31 @@ async function populateWorkletsWitness(tsconfigPath: string | undefined): Promis
   if (next !== existing) fs.writeFileSync(witnessPath, next);
 }
 
-await populateWorkletsWitness(projectConfig);
+// Nothing to witness for an invocation that checks nothing, and loading every
+// processor to answer `--version` is how a broken one came to fail a version
+// probe.
+if (invocation.typeChecks) {
+  const failures = new Map<string, string>();
+  for (const config of invocation.configs) await populateWorkletsWitness(config, failures);
+  if (failures.size > 0) {
+    // Reported after tsc, so tsc's diagnostics come first: for a file that fails
+    // to load BECAUSE of a type error, tsc's account is the precise one and ours
+    // would only bury it. `runTsc` exits the process itself, and an `exit`
+    // listener is the supported way to raise a zero from there.
+    process.on("exit", (code) => {
+      for (const [file, reason] of failures) {
+        console.error(`\n${path.relative(process.cwd(), file)}: cannot be compiled.\n  ${reason}`);
+      }
+      console.error(
+        `\n@unworklet/lang: ${failures.size} processor(s) could not be compiled, so their ` +
+          `\`?worklet\` imports fall back to \`CompiledProcessor<unknown>\` and real payload / ` +
+          `state / event errors in code that uses them go unreported. Failing the run rather ` +
+          `than passing on a witness that is known to be incomplete.\n`,
+      );
+      if (code === 0) process.exitCode = 1;
+    });
+  }
+}
 
 const tscPath = createRequire(import.meta.url).resolve("typescript/lib/tsc");
 // The shipped ambient (`audioInput` / `state` / `mul` / … as globals) sits next to
