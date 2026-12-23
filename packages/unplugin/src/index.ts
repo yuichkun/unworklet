@@ -43,7 +43,7 @@ import {
 } from "@unworklet/lang";
 import { createUnplugin, type UnpluginOptions } from "unplugin";
 import type { InlineConfig, Plugin } from "vite";
-import { createServer, isFileLoadingAllowed, version as viteVersion } from "vite-plus";
+import { createServer, version as viteVersion } from "vite-plus";
 
 import { workletsDts } from "@unworklet/lang";
 
@@ -822,10 +822,6 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
   // `load` and the middleware = transitive helper-module edits flow through
   // Vite's module graph instead of Node's static ESM cache.
   let viteDevServer: ViteDevServerLike | null = null;
-  // The dev server's `server.fs` rules (allow / deny / strict), captured with it.
-  // `ssrLoadModule` does not apply them, so a `?worklet` id taken from a request
-  // URL must pass them before the plugin evaluates its file.
-  let devServerMayLoad: ((file: string) => boolean) | undefined;
   let activeSources = new Set<string>();
   let witnessRefresh = Promise.resolve();
   let refreshDevWitness: ((file?: string) => Promise<void>) | undefined;
@@ -1002,7 +998,6 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
     },
     configureServer(server) {
       viteDevServer = server as unknown as ViteDevServerLike;
-      devServerMayLoad = (file) => isFileLoadingAllowed(server.config, file);
       witnessRefresh = Promise.resolve();
       refreshDevWitness = (file) => {
         if (witnessClosing) return witnessRefresh;
@@ -1211,17 +1206,17 @@ function buildVitePlugin(options?: UnworkletPluginOptions): Plugin {
       if (source.startsWith(COMPILE_WORKER_PREFIX)) return source;
       const detect = detectWorkletQuery(source);
       if (!detect) return undefined;
+      // A request URL arrives with no importer or Vite's default `<root>/index.html`.
+      // Evaluating its file would let any GET run code on the dev server, so only an
+      // import written in a module (an inline HTML script included) names a processor.
+      const fromRequest = !importer || importer.endsWith(".html");
+      if (viteDevServer && fromRequest) return undefined;
       const resolved = await resolveWorkletSource(
         (id, from) => this.resolve(id, from, { skipSelf: true }),
         detect.basePath,
         importer,
       );
       if (!resolved) return undefined;
-      // A request URL arrives with no importer or Vite's default `<root>/index.html`;
-      // it gets the file access Vite gives any request. An import written in an
-      // app module keeps resolving wherever it points.
-      const fromRequest = !importer || importer.endsWith(".html");
-      if (fromRequest && devServerMayLoad && !devServerMayLoad(resolved)) return undefined;
       allowedSources.add(resolved);
       return `${VIRTUAL_ID_PREFIX}${resolved}`;
     },

@@ -75,7 +75,7 @@ const registerWorkletSource = async (
   await (plugin.resolveId as unknown as ResolveIdFn).call(
     resolveContext,
     `${virtualId.slice(VIRTUAL_ID_PREFIX.length)}?worklet`,
-    undefined,
+    "/abs/project/src/main.ts",
     { isEntry: false },
   );
 };
@@ -896,7 +896,9 @@ const primeAllowlist = async (
 ): Promise<void> => {
   const resolveHook = plugin.resolveId as unknown as ResolveIdFn | undefined;
   if (!resolveHook) throw new Error("resolveId missing");
-  await resolveHook.call(resolveContext, `${sourcePath}?worklet`, undefined, { isEntry: false });
+  await resolveHook.call(resolveContext, `${sourcePath}?worklet`, "/abs/project/src/main.ts", {
+    isEntry: false,
+  });
 };
 
 test("dev middleware passes to next() for any path that did NOT come through resolveId", async () => {
@@ -1048,7 +1050,7 @@ test("dev HMR: editing a subgraph .uwk.ts invalidates the processors that import
   await (plugin.resolveId as unknown as ResolveIdFn).call(
     resolveContext,
     `${proc}?worklet`,
-    undefined,
+    "/abs/project/src/main.ts",
     {
       isEntry: false,
     },

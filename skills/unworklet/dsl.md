@@ -858,9 +858,11 @@ import stereoGain from "./stereo-gain.uwk.ts?worklet"; // primary
 The specifier before `?worklet` resolves like any other Vite import: relative,
 project-root-relative (`/src/stereo-gain.uwk.ts?worklet`), a `resolve.alias`, a
 package file, or without its extension. — [cite: packages/unplugin/src/index.ts :: `const resolveWorkletSource = async (`]
-The dev server evaluates a processor that a browser asks for by URL alone (not
-through an import in an app module) only when Vite's `server.fs` rules let it
-serve that file. — [cite: packages/unplugin/src/index.ts :: `const fromRequest = !importer || importer.endsWith(".html");`]
+The dev server evaluates a processor only for an import written in your code
+(an inline HTML script included). A `?worklet` URL a browser requests on its own
+is never evaluated. A literal `import()` and a relative template path
+(`./voices/${name}.processor.ts?worklet`) load as usual; an `import()` that Vite
+cannot analyze (`/* @vite-ignore */`, a path held in a variable) does not. — [cite: packages/unplugin/src/index.ts :: `const fromRequest = !importer || importer.endsWith(".html");`]
 A production build evaluates a `.processor.ts` module with the build's `mode`,
 env, `define` and `resolve.alias`, so `import.meta.env.MODE` and aliased imports
 mean the same in the emitted WASM as in the bundle. — [cite: packages/unplugin/src/index.ts :: `resolve: { alias: config.resolve.alias },`]

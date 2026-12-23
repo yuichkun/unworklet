@@ -33,10 +33,9 @@ async function fixture() {
     },
   };
   (plugin.configureServer as (server: unknown) => unknown)(server);
-  await (plugin.resolveId as (this: unknown, id: string) => Promise<unknown>).call(
-    { resolve: async (id: string) => ({ id }) },
-    `${source}?worklet`,
-  );
+  await (
+    plugin.resolveId as (this: unknown, id: string, importer: string) => Promise<unknown>
+  ).call({ resolve: async (id: string) => ({ id }) }, `${source}?worklet`, "/app/main.ts");
   const load = (id: string) =>
     (plugin.load as (this: unknown, id: string) => Promise<string>).call(
       { addWatchFile: () => {}, emitFile: () => "asset" },

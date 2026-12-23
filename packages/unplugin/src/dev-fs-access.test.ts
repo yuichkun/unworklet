@@ -47,15 +47,21 @@ beforeEach(async () => {
     path.join(root, "shared.ts"),
     'export { default } from "../outside/shared.processor.ts?worklet";',
   );
+  // An inline script reaches the plugin through Vite's html-proxy module.
+  await writeFile(
+    path.join(root, "inline.html"),
+    '<script type="module">import tone from "./tone.processor.ts?worklet"; console.log(tone);</script>',
+  );
   await writeFile(path.join(root, ".env.local"), "export const leaked = 'SECRET_ENV_VALUE';\n");
-  // Evaluating this file leaves a marker, so the test sees code execution directly.
+  // Evaluating either file leaves a marker, so the test sees code execution directly.
+  const marking = `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(path.join(outside, "executed"))}, "");
+`;
   await writeFile(
     path.join(outside, "evil.mjs"),
-    `import { writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(path.join(outside, "executed"))}, "");
-export const secret = "SECRET_OUTSIDE_VALUE";
-`,
+    `${marking}export const secret = "SECRET_OUTSIDE_VALUE";\n`,
   );
+  await writeFile(path.join(root, "script.mjs"), marking);
   server = await createServer({
     root,
     configFile: false,
@@ -79,7 +85,7 @@ afterEach(async () => {
   await rm(base, { recursive: true, force: true });
 });
 
-test("a browser `?worklet` request cannot evaluate or read a file outside server.fs.allow", async () => {
+test("a browser `?worklet` request evaluates no file and leaks none outside server.fs.allow", async () => {
   const evil = path.join(outside, "evil.mjs");
   const requests = [
     `${evil}?worklet`,
@@ -88,6 +94,9 @@ test("a browser `?worklet` request cannot evaluate or read a file outside server
     `/@id/__x00__unworklet-worklet:${evil}?v=00000000`,
     `${path.join(root, ".env.local")}?worklet`,
     `/.env.local?worklet`,
+    `/script.mjs?worklet`,
+    `${path.join(root, "script.mjs")}?worklet`,
+    `/@id/__x00__unworklet:${path.join(root, "script.mjs")}`,
   ];
   for (const url of requests) {
     const { status, body } = await get(url);
@@ -97,7 +106,7 @@ test("a browser `?worklet` request cannot evaluate or read a file outside server
   expect(existsSync(path.join(outside, "executed"))).toBe(false);
 });
 
-test("`?worklet` imports written in app modules and requests for allowed files still load", async () => {
+test("`?worklet` imports written in app modules and inline HTML scripts still load", async () => {
   const main = await get("/main.ts");
   expect(main.status).toBe(200);
   const virtualUrl = /from "([^"]*unworklet:[^"]*)"/.exec(main.body)?.[1];
@@ -114,7 +123,13 @@ test("`?worklet` imports written in app modules and requests for allowed files s
   expect(sharedImported.status).toBe(200);
   expect(sharedImported.body).toContain("unworklet-worklet:");
 
-  const direct = await get("/tone.processor.ts?worklet");
-  expect(direct.status).toBe(200);
-  expect(direct.body).toContain("unworklet-worklet:");
+  const page = await get("/inline.html");
+  const inlineUrl = /src="([^"]*html-proxy[^"]*)"/.exec(page.body)?.[1];
+  expect(inlineUrl).toBeDefined();
+  const inline = await get(inlineUrl!.replaceAll("&amp;", "&"));
+  const inlineImport = /from "([^"]*unworklet:[^"]*)"/.exec(inline.body)?.[1];
+  expect(inlineImport).toBeDefined();
+  const inlineImported = await get(inlineImport!);
+  expect(inlineImported.status).toBe(200);
+  expect(inlineImported.body).toContain("unworklet-worklet:");
 });
