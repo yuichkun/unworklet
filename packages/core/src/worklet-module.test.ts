@@ -106,3 +106,14 @@ test("metadata preserves array positions for values omitted by JSON", () => {
     '{"values":[null,null,null,3n]}',
   );
 });
+
+test("serializeMetaToJs keeps non-finite numbers and negative zero that JSON drops", () => {
+  const value = { a: Infinity, b: -Infinity, c: Number.NaN, d: -0, e: [Infinity, 1.5] };
+  // oxlint-disable-next-line typescript/no-implied-eval -- evaluates the emitted literal as the worklet realm does
+  const back = new Function(`return ${serializeMetaToJs(value)};`)() as typeof value;
+  expect(back.a).toBe(Infinity);
+  expect(back.b).toBe(-Infinity);
+  expect(back.c).toBeNaN();
+  expect(Object.is(back.d, -0)).toBe(true);
+  expect(back.e).toEqual([Infinity, 1.5]);
+});

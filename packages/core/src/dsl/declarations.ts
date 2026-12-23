@@ -21,6 +21,7 @@ import type {
   MidiOutputDecl,
   ParamDecl,
   StateDecl,
+  Declaration,
 } from "../compile/ast.ts";
 import { inferAstType, inferValueType } from "../compile/ast.ts";
 import { SIMD_LANE_COUNT } from "./constants.ts";
@@ -61,6 +62,7 @@ import type {
   Param,
   ScalarOf,
   ScalarType,
+  SnapshotPolicy,
   State,
   TypedArrayFieldRef,
 } from "../types.ts";
@@ -273,6 +275,16 @@ function checkStateName(name: string, excludeDecl: StateDecl | null = null): voi
   }
 }
 
+/**
+ * Whether a snapshot policy saves the slot in at least one profile. Snapshots
+ * key slots by their user-defined name and skip unnamed ones, so a per-profile
+ * record (`{ live: "persistent" }`) needs a name just as the string form does.
+ */
+function isPersistentInAnyProfile(snapshot: SnapshotPolicy | undefined): boolean {
+  if (typeof snapshot === "object") return Object.values(snapshot).includes("persistent");
+  return snapshot === "persistent";
+}
+
 const PUBLISH_ALLOWED_TYPES: ReadonlySet<ScalarType> = new Set(["f32", "i32", "bool"]);
 
 /**
@@ -302,7 +314,7 @@ function validateStateDecl(decl: StateDecl): void {
       );
     }
   }
-  if (decl.snapshot === "persistent" && !decl.userNamed) {
+  if (isPersistentInAnyProfile(decl.snapshot) && !decl.userNamed) {
     throw new Error(
       `unworklet: state slot with snapshot 'persistent' requires user-defined name (= via .named('X') or .expose({ name: 'X' }))`,
     );
@@ -465,7 +477,7 @@ function validateBufferDecl(decl: BufferDecl): void {
         `or read the whole buffer back via node.snapshot(). (stable ID 'buffer-publish-unsupported')`,
     );
   }
-  if (decl.snapshot === "persistent" && !decl.userNamed) {
+  if (isPersistentInAnyProfile(decl.snapshot) && !decl.userNamed) {
     throw new Error(
       `unworklet: buffer with snapshot 'persistent' requires user-defined name (= via .named('X') or .expose({ name: 'X' }))`,
     );
@@ -506,7 +518,9 @@ function makeBufferDecl<T extends BufferElementType>(
     kind: "buffer",
     name,
     type,
-    size,
+    // A fractional size holds floor(size) elements. Layout, the index clamp and
+    // snapshot byte lengths all read this count, so it must be whole.
+    size: Math.floor(size),
     userNamed: pendingExpose.name !== undefined,
     snapshot: pendingExpose.snapshot,
     publish: pendingExpose.publish,
@@ -757,15 +771,82 @@ export interface ParamChain {
 // reflects the latest name even after repeated `.named` / `.expose`. The snapshot
 // policy is set via `.expose({ snapshot })` (default 'persistent').
 
+/** Largest finite f32, the widest range an `AudioParamDescriptor` accepts. */
+const F32_MAX = 3.4028234663852886e38;
+
+/**
+ * Name-uniqueness check for a param. The browser's `registerProcessor` rejects
+ * `parameterDescriptors` with a repeated name, and layout would give both
+ * params one slot. An empty name is left to `checkParamsNamed`, because a name
+ * may still be set by a later `.named()` / `.expose()`.
+ */
+function checkParamName(name: string, excludeDecl: ParamDecl | null = null): void {
+  if (name === "") return;
+  const ctx = getCurrentCapture();
+  if (ctx.declarations.some((d) => d.kind === "param" && d.name === name && d !== excludeDecl)) {
+    throw new Error(
+      `unworklet: duplicate param declaration name "${name}" — param names must be unique ` +
+        `within a processor, and a param declared in a subgraph does not take the instance ` +
+        `name, so instantiating that subgraph twice declares the name twice. ` +
+        `(stable ID 'duplicate-param-name')`,
+    );
+  }
+}
+
+/**
+ * Every param becomes an `AudioParamDescriptor`, which needs a name. Runs once
+ * the processor body and `process()` have been captured, after every
+ * order-free `.named()` / `.expose()` has had its chance to name a param.
+ */
+export function checkParamsNamed(declarations: readonly Declaration[]): void {
+  if (declarations.some((d) => d.kind === "param" && d.name === "")) {
+    throw new Error(
+      `unworklet: param declared without a name — every param is an AudioParam the main ` +
+        `thread reaches by name; give it one with .named('x') or .expose({ name: 'x' }). ` +
+        `(stable ID 'param-missing-name')`,
+    );
+  }
+}
+
+/**
+ * Validate a param's range against what `registerProcessor` accepts: finite
+ * f32 bounds with `min <= default <= max`. An infinite bound means "no limit"
+ * and becomes the widest f32 value, the bound an AudioParam has by default.
+ */
+function paramRange(
+  name: string,
+  options: ParamOptions,
+): { default: number; min: number; max: number } {
+  const reject = (why: string): never => {
+    const label = name === "" ? "param" : `param "${name}"`;
+    throw new Error(`unworklet: ${label} ${why}. (stable ID 'illegal-param-range')`);
+  };
+  const { default: dflt, min, max } = options;
+  for (const [field, v] of [
+    ["default", dflt],
+    ["min", min],
+    ["max", max],
+  ] as const) {
+    if (typeof v !== "number" || Number.isNaN(v))
+      reject(`${field} expects a number, got ${String(v)}`);
+  }
+  if (!Number.isFinite(dflt)) reject(`default expects a finite number, got ${dflt}`);
+  const lo = Math.max(min, -F32_MAX);
+  const hi = Math.min(max, F32_MAX);
+  if (lo > hi) reject(`min ${min} is greater than max ${max}`);
+  if (dflt < lo || dflt > hi) reject(`default ${dflt} is outside [${min}, ${max}]`);
+  return { default: dflt, min: lo, max: hi };
+}
+
 const makeParamChain = (pending: ExposeOptions): ParamChain => ({
   f32: (options) => {
+    const name = pending.name ?? "";
+    checkParamName(name);
     const decl: ParamDecl = {
       kind: "param",
-      name: pending.name ?? "",
+      name,
       type: "f32",
-      default: options.default,
-      min: options.min,
-      max: options.max,
+      ...paramRange(name, options),
       automationRate: options.automationRate,
       snapshot: pending.snapshot,
     };
@@ -785,11 +866,15 @@ function makeParam(decl: ParamDecl): Param {
         offset: liftSampleOffset(i, `param "${decl.name}".at(...)`),
       }),
     named: (name: string) => {
+      checkParamName(name, decl);
       decl.name = name;
       return handle;
     },
     expose: (options: ExposeOptions) => {
-      if (options.name !== undefined) decl.name = options.name;
+      if (options.name !== undefined) {
+        checkParamName(options.name, decl);
+        decl.name = options.name;
+      }
       if (options.snapshot !== undefined) decl.snapshot = options.snapshot;
       return handle;
     },
@@ -855,10 +940,45 @@ function defineStereoOnlyGuards(
   }
 }
 
+/**
+ * Name-uniqueness check for an audio port. Layout, the worklet views and
+ * `node.inputs` / `node.outputs` key ports by name, so a repeated name makes
+ * two ports share one region. Inputs and outputs are separate namespaces.
+ */
+function checkAudioPortName(kind: "audioInput" | "audioOutput", name: string): void {
+  const ctx = getCurrentCapture();
+  if (ctx.declarations.some((d) => d.kind === kind && d.name === name)) {
+    throw new Error(
+      `unworklet: duplicate ${kind} declaration name "${name}" — ${kind} names must be unique ` +
+        `within a processor. (stable ID 'duplicate-audio-port-name')`,
+    );
+  }
+}
+
+/**
+ * Range-check `.ch(c)`. Emit addresses a channel as `port base + c × stride`,
+ * so a channel past the port's count reads or writes the next port's region,
+ * or past memory for a large `c`.
+ */
+function checkChannel(
+  kind: "audioInput" | "audioOutput",
+  name: string,
+  channels: number,
+  c: number,
+): void {
+  if (!Number.isInteger(c) || c < 0 || c >= channels) {
+    throw new Error(
+      `unworklet: ${kind} "${name}" .ch(${c}) is out of range [0, ${channels - 1}] — the port ` +
+        `declares ${channels} channel(s). (stable ID 'audio-channel-out-of-range')`,
+    );
+  }
+}
+
 export function audioInput<C extends number>(options: {
   channels: C;
   name: string;
 }): AudioInputHandle<C> {
+  checkAudioPortName("audioInput", options.name);
   addDeclaration({
     kind: "audioInput",
     name: options.name,
@@ -867,7 +987,10 @@ export function audioInput<C extends number>(options: {
   const handle: Record<string, unknown> = {
     channels: options.channels,
     name: options.name,
-    ch: (c: number) => makeInputView(options.name, c),
+    ch: (c: number) => {
+      checkChannel("audioInput", options.name, options.channels, c);
+      return makeInputView(options.name, c);
+    },
   };
   if (options.channels === 2) {
     Object.defineProperty(handle, "left", {
@@ -888,6 +1011,7 @@ export function audioOutput<C extends number>(options: {
   channels: C;
   name: string;
 }): AudioOutputHandle<C> {
+  checkAudioPortName("audioOutput", options.name);
   addDeclaration({
     kind: "audioOutput",
     name: options.name,
@@ -896,7 +1020,10 @@ export function audioOutput<C extends number>(options: {
   const handle: Record<string, unknown> = {
     channels: options.channels,
     name: options.name,
-    ch: (c: number) => makeOutputView(options.name, c),
+    ch: (c: number) => {
+      checkChannel("audioOutput", options.name, options.channels, c);
+      return makeOutputView(options.name, c);
+    },
   };
   if (options.channels === 2) {
     Object.defineProperty(handle, "left", {

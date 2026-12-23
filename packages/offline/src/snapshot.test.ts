@@ -255,3 +255,29 @@ test("an id-less blob still restores into an id-carrying processor (legacy path)
   // The blob's x=0.75 landed (schema + name match, no identity to refuse).
   expect(restored.outputs.main![0]![0]).toBeCloseTo(0.75, 6);
 });
+
+test("a persistent buffer with a fractional size round-trips through snapshot and inspect", async () => {
+  const make = (writes: boolean) =>
+    defineProcessor((ctx) => {
+      const out = audioOutput({ channels: 1, name: "main" });
+      const comb = state.buffer
+        .f32({ size: (1116 * ctx.sampleRate) / 44100 })
+        .expose({ name: "comb", snapshot: "persistent" });
+      return {
+        process: () => {
+          forSample((i) => {
+            if (writes) comb.write(3, 0.5);
+            out.ch(0).at(i).write(comb.read(3));
+          });
+        },
+      };
+    });
+  const config = { sampleRate: 48000, duration: 128 / 48000 };
+  const writer = await renderOffline(make(true), config);
+  const reader = await renderOffline(make(false), { ...config, restore: writer.state });
+  expect(reader.outputs.main![0]![0]).toBe(0.5);
+  expect(reader.diagnostics.restoreError).toBeNull();
+  const comb = inspectSnapshot(writer.state).slots.comb as { length: number; head: number[] };
+  expect(comb.length).toBe(1214);
+  expect(comb.head.slice(0, 5)).toEqual([0, 0, 0, 0.5, 0]);
+});
