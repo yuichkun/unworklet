@@ -60,6 +60,14 @@ This project is pre-1.0: the minor is the breaking-change axis, matching npm's
   frequency needs at least one full cycle in the channel; 0 Hz still reads the
   absolute mean.
 
+- **The dev server evaluates a `?worklet` processor only for an import written
+  in your code.** Any `?worklet` URL sent to the dev server used to run the file
+  it named, inside or outside the project, so another page or host that could
+  reach the server could run code or read files. An `import()` that Vite cannot
+  analyze (`/* @vite-ignore */`, a path held in a variable) reaches the server as
+  such a URL and no longer loads in dev. Write the path as a string literal or a
+  relative template (``import(`./voices/${name}.processor.ts?worklet`)``).
+
 ### Added
 
 - `renderOffline` result `diagnostics` reports `undeliveredEvents`,

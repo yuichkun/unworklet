@@ -50,6 +50,8 @@ export const withExtensionHint = (err: unknown): unknown => {
   const m = /Cannot find module '([^']+)' imported from (.+)$/.exec(e.message.trim());
   if (m === null) return err;
   const missing = m[1]!;
+  // Node prints a relative import as the path it tried; anything else was a bare or aliased specifier.
+  if (!path.isAbsolute(missing)) return err;
   if (path.extname(missing) !== "") return err; // a genuinely missing file, not the extension rule
   const candidate = EXTENSION_CANDIDATES.find((suffix) => existsSync(`${missing}${suffix}`));
   const specifier =

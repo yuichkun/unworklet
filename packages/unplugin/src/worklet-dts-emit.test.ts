@@ -32,9 +32,15 @@ const FIXTURE = fileURLToPath(
 );
 const VIRTUAL_ID_PREFIX = "\0unworklet:";
 
-type ConfigResolvedFn = (config: { command: string; root: string; base: string }) => Promise<void>;
+type ConfigResolvedFn = (config: {
+  command: string;
+  root: string;
+  base: string;
+  resolve?: { alias: [] };
+}) => Promise<void>;
 type LoadFn = (this: { emitFile: () => string; addWatchFile: () => void }, id: string) => unknown;
 type ResolveIdFn = (
+  this: unknown,
   source: string,
   importer: string | undefined,
   options: { isEntry: boolean },
@@ -97,6 +103,7 @@ test("build configResolved completes only after the initial witness I/O finishes
     command: "build",
     root,
     base: "/",
+    resolve: { alias: [] },
   });
   expect(existsSync(path.join(root, ".unworklet", "tsconfig.json"))).toBe(true);
   expect(existsSync(path.join(root, ".unworklet", "worklets.d.ts"))).toBe(true);
@@ -258,7 +265,12 @@ test("handleHotUpdate re-emits the witness for an edited processor (no browser n
     base: "/",
   });
   // Register the source the way a `?worklet` import would, so the edit is ours.
-  (plugin.resolveId as unknown as ResolveIdFn)(`${FIXTURE}?worklet`, undefined, { isEntry: false });
+  await (plugin.resolveId as unknown as ResolveIdFn).call(
+    { resolve: async (id: string) => ({ id }) },
+    `${FIXTURE}?worklet`,
+    undefined,
+    { isEntry: false },
+  );
   const server = { moduleGraph: { getModuleById: () => null, invalidateModule: () => {} } };
   await (plugin.handleHotUpdate as unknown as HotFn)({
     file: FIXTURE,

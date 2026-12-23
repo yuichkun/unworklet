@@ -28,6 +28,7 @@ async function configuredTransform(command: "serve" | "build") {
     command,
     root,
     base: "/",
+    resolve: { alias: [] },
   });
   return {
     transform: plugin.transform as Transform,

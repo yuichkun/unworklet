@@ -85,6 +85,16 @@ test("a genuinely missing file WITH an extension passes through untouched", () =
   expect(withExtensionHint(original)).toBe(original);
 });
 
+test.each(["@constants", "dsp-lib/tables"])(
+  "an unresolved bare or aliased specifier %s passes through untouched",
+  (missing) => {
+    // Node prints a relative import as the absolute path it tried; a specifier it
+    // prints as written was never relative, so the extension rule does not apply.
+    const original = nodeNotFound(missing, "/src/my.processor.ts");
+    expect(withExtensionHint(original)).toBe(original);
+  },
+);
+
 test("unrelated errors pass through untouched", () => {
   const boom = new Error("boom");
   expect(withExtensionHint(boom)).toBe(boom);
