@@ -27,6 +27,7 @@ import { SIMD_LANE_COUNT } from "./constants.ts";
 import {
   addDeclaration,
   addStatement,
+  type CaptureContext,
   captureTemp,
   getCurrentCapture,
   isWrappedNode,
@@ -1010,19 +1011,19 @@ function liftEmitFieldValue(
 ): { ast: AstNode; wireType: ScalarType } {
   if (isWrappedNode(raw)) {
     const ast = unwrapAst(raw);
-    // A `messageFieldRead` bakes in `wireType: "f32"` when the field is first
-    // touched, and never follows a later seal — the emit path sidesteps that by
-    // resolving the field from its declaration, but `inferAstType` returns the
-    // stale snapshot. Forwarding an inbound field straight into an outbound event
-    // therefore recorded f32 even after the source sealed to bool, so a consumer
-    // who declared `boolean` on both sides received 1 / 0 typed `number`.
-    // Resolve the same way emission does: from the source declaration.
-    if (ast.kind === "messageFieldRead") {
+    // A raw forward of an inbound field is not an expression built against f32:
+    // forward it on the field's sealed wire, even through a Node taken before the
+    // seal (each payload access is a fresh Node). If the seal comes later, the
+    // forward keeps the f32 it was captured with and emit converts the bool word.
+    if (ast.kind === "messageFieldRead" && ast.wireType !== "bool") {
       const source = getCurrentCapture().declarations.find(
         (d): d is MessageDeclAst => d.kind === "message" && d.name === ast.name,
-      );
-      const sourceField = source?.fields.find((f) => f.name === ast.field);
-      if (sourceField !== undefined) return { ast, wireType: sourceField.wireType };
+      )!;
+      // The payload proxy registers the field before it hands out the field Node.
+      const sealed = source.fields.find((f) => f.name === ast.field)!;
+      if (sealed.wireType === "bool") {
+        return { ast: { ...ast, wireType: "bool" }, wireType: "bool" };
+      }
     }
     return { ast, wireType: inferAstType(ast) };
   }
@@ -1202,8 +1203,10 @@ function makeMessagePayloadProxy(decl: MessageDeclAst): Record<string, unknown> 
         // to the same field; if unsealed, push as f32 (= the inbound number wire is
         // f32 so fractional values survive; a boolean field is delivered as 0.0/1.0
         // and converts to bool at its use site).
-        if (!decl.fields.some((f) => f.name === fieldName)) {
-          decl.fields.push({ name: fieldName, wireType: "f32" });
+        let declared = decl.fields.find((f) => f.name === fieldName);
+        if (declared === undefined) {
+          declared = { name: fieldName, wireType: "f32" };
+          decl.fields.push(declared);
         }
         const sealTypedArray = (): void => {
           const field = decl.fields.find((f) => f.name === fieldName);
@@ -1216,12 +1219,13 @@ function makeMessagePayloadProxy(decl: MessageDeclAst): Record<string, unknown> 
             field.wireType = "i32";
           }
         };
-        // scalar view = a Node holding a messageFieldRead f32 as its astPayload.
+        // scalar view = a Node holding a messageFieldRead as its astPayload: bool
+        // once an earlier handler sealed the field, f32 otherwise.
         const node = wrapAst<"f32">({
           kind: "messageFieldRead",
           name: decl.name,
           field: fieldName,
-          wireType: "f32",
+          wireType: declared.wireType === "bool" ? "bool" : "f32",
         }) as unknown as Record<string, unknown>;
         // typed-array view (= §4.3 proxy). The field is typed-array-sealed the moment it is accessed.
         Object.defineProperty(node, "length", {
@@ -1258,6 +1262,22 @@ function makeMessagePayloadProxy(decl: MessageDeclAst): Record<string, unknown> 
   );
 }
 
+/**
+ * A handler drains its port once per block, before the rest of `process` runs, and
+ * every registration for the same port shares that one drain. Registered inside a
+ * loop or another handler it would drain the ring on its own, starving the other
+ * handlers of the port, so it is rejected at capture.
+ */
+function checkHandlerRegistrationScope(ctx: CaptureContext, site: string): void {
+  if (ctx.currentLoopBody !== null) {
+    throw new Error(
+      `unworklet: ${site} inside expression scope (forSample / forIndex / everyNSamples / ` +
+        `handler body). Handlers drain their port once per block, so register them at the ` +
+        `top level of process (or of a method it calls). (stable ID 'scope-violation')`,
+    );
+  }
+}
+
 function eventFromMain<T>(options: MessageOptions): MessageDecl<T> {
   checkMessageName(options.name);
   const decl: MessageDeclAst = {
@@ -1274,6 +1294,7 @@ function eventFromMain<T>(options: MessageOptions): MessageDecl<T> {
       // Build-time-eval the handler body into an AST, matching the forSample path
       // (= swap currentLoopBody to a sub-list to collect, then restore and push).
       const ctx = getCurrentCapture();
+      checkHandlerRegistrationScope(ctx, `event "${decl.name}".onReceive()`);
       const handlerBody: AstNode[] = [];
       const prev = ctx.currentLoopBody;
       ctx.currentLoopBody = handlerBody;
@@ -1425,6 +1446,7 @@ function midiFromMain(options: MidiPortOptions): MidiInputHandle {
       // Handler body is graph-captured (= same path as message onReceive): drains
       // at the block boundary (Q38-b), fields bound to the current slot's bytes.
       const ctx = getCurrentCapture();
+      checkHandlerRegistrationScope(ctx, `midi port "${decl.name}".onEvent("${type}")`);
       const handlerBody: AstNode[] = [];
       const prev = ctx.currentLoopBody;
       ctx.currentLoopBody = handlerBody;

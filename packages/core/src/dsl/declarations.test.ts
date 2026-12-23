@@ -13,6 +13,7 @@ import { mulVec, splat, sumLanes, vec4 } from "../simd.ts";
 import { DEFAULT_RENDER_QUANTUM_SIZE } from "./constants.ts";
 
 import { newCaptureContext, runCapture, unwrapAst, wrapAst } from "../compile/capture.ts";
+import { compile } from "../compile/index.ts";
 import { audioInput, audioOutput, event, noiseSource, param, state } from "./declarations.ts";
 import { forSample } from "./loop.ts";
 import { defineProcessor } from "../processor.ts";
@@ -2009,6 +2010,36 @@ test("forwarding alone does not seal a field to bool — sealing comes from usag
   const outboundField = proc.worklet.eventRings[0]!.fields!.find((f) => f.name === "enabled");
   expect(inboundField!.wireType).toBe("f32");
   expect(outboundField!.wireType).toBe("f32");
+});
+
+// A field Node taken before the seal (each `e.enabled` access is a fresh Node) and
+// forwarded after it must still forward on the sealed bool wire, and must agree
+// with a later emit site that forwards a post-seal access. Reported by @codex on #265.
+test("forwarding a field alias taken before the bool seal still emits a bool outbound field", async () => {
+  const proc = defineProcessor(() => {
+    const inbound = event<{ enabled: boolean }>({ from: "main", name: "ctl" });
+    const outbound = event<{ enabled: boolean }>({ to: "main", name: "fwd" });
+    const gate = state.bool(false).named("gate");
+    const out = audioOutput({ channels: 1, name: "main" });
+    return {
+      process: () => {
+        inbound.onReceive((e) => {
+          const payload = { enabled: e.enabled }; // f32 read, before the seal
+          gate.write(e.enabled); // seals the inbound field to bool
+          outbound.emitIf(true, payload);
+          outbound.emitIf(true, { enabled: e.enabled }); // must agree with the site above
+        });
+        forSample((i) => {
+          out.ch(0).at(i).write(f32(0));
+        });
+      },
+    };
+  });
+
+  const outboundField = proc.worklet.eventRings[0]!.fields!.find((f) => f.name === "enabled");
+  expect(outboundField!.wireType).toBe("bool");
+  const { wasm } = await compile(proc);
+  expect(WebAssembly.validate(wasm.buffer as ArrayBuffer)).toBe(true);
 });
 
 test("SIMD: a loaded vector keeps its read-time lanes across later buffer writes", async () => {

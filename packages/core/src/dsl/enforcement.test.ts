@@ -12,7 +12,7 @@ import "../simd.ts"; // side-effect: register the SIMD surface on buffers
 import { f32, i32 } from "./constructors.ts";
 import { splat, sumLanes } from "../simd.ts";
 import { event, audioInput, audioOutput, param, state } from "./declarations.ts";
-import { forSample } from "./loop.ts";
+import { forIndex, forSample } from "./loop.ts";
 import { gt } from "./primitives.ts";
 import { newCaptureContext, runCapture } from "../compile/capture.ts";
 import { compile } from "../compile/index.ts";
@@ -681,4 +681,56 @@ test("a buffer of size 1 is the smallest accepted", () => {
       };
     }),
   ).not.toThrow();
+});
+
+// ─────────────────────────────────────────────────────────────────────────
+// Handler registration scope: `onReceive` / `onEvent` drain their port once per
+// block, so a registration is only valid at the top level of `process` (or a
+// method it calls), never inside a loop or another handler body.
+// ─────────────────────────────────────────────────────────────────────────
+
+type RegisterSite = "forSample" | "forIndex" | "everyNSamples" | "onReceive" | "onEvent";
+
+const registerInside = (site: RegisterSite, register: () => void): void => {
+  const host = event<void>({ from: "main", name: "host" });
+  const hostKeys = event.midi({ from: "main", name: "hostKeys" });
+  if (site === "forSample") forSample(() => register());
+  if (site === "forIndex") forIndex(2, () => register());
+  if (site === "everyNSamples") forSample((_i, every) => every(4, () => register()));
+  if (site === "onReceive") host.onReceive(() => register());
+  if (site === "onEvent") hostKeys.onEvent("cc", () => register());
+};
+
+const sites: RegisterSite[] = ["forSample", "forIndex", "everyNSamples", "onReceive", "onEvent"];
+
+test.each(sites)("event(...).onReceive registered inside %s is a capture-time error", (site) => {
+  expect(() =>
+    defineProcessor(() => {
+      const ping = event<void>({ from: "main", name: "ping" });
+      const count = state.i32(0);
+      return {
+        process: () =>
+          registerInside(site, () => ping.onReceive(() => count.write(count.read().add(1)))),
+      };
+    }),
+  ).toThrow(
+    /event "ping"\.onReceive\(\) inside expression scope[\s\S]*stable ID 'scope-violation'/,
+  );
+});
+
+test.each(sites)("event.midi(...).onEvent registered inside %s is a capture-time error", (site) => {
+  expect(() =>
+    defineProcessor(() => {
+      const keys = event.midi({ from: "main", name: "keys" });
+      const count = state.i32(0);
+      return {
+        process: () =>
+          registerInside(site, () =>
+            keys.onEvent("noteOn", () => count.write(count.read().add(1))),
+          ),
+      };
+    }),
+  ).toThrow(
+    /midi port "keys"\.onEvent\("noteOn"\) inside expression scope[\s\S]*stable ID 'scope-violation'/,
+  );
 });

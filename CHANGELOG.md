@@ -11,6 +11,17 @@ This project is pre-1.0: the minor is the breaking-change axis, matching npm's
 
 ### Breaking
 
+- **`onReceive` / MIDI `onEvent` registered inside `forSample`, `forIndex`,
+  `everyNSamples`, or another handler throws at graph capture** (stable ID
+  `scope-violation`). Such a handler drained its port on its own, so the other
+  handlers on that port never saw the messages it took. Register handlers at
+  the top level of `process`, or in a method it calls.
+
+- **A handler that uses a state / buffer value read outside its own body fails
+  the build** (stable ID `handler-outer-read`). Handlers run before the rest of
+  `process`, so `const v = s.read(); port.onReceive(() => s.write(v.add(1)))`
+  saw 0 instead of the value. Call `.read()` inside the handler body.
+
 - **Graph capture rejects a value of the wrong type at a write, index or
   offset.** A state or buffer write takes the slot's type, an audio output
   sample and a `readInterpolated` position take `f32`, a buffer index, a sample

@@ -8,7 +8,7 @@
 
 import { expect, test } from "vite-plus/test";
 
-import { analyze, checkMemoryBudget } from "./analyze.ts";
+import { analyze, checkMemoryBudget, type DiagnosticEntry } from "./analyze.ts";
 import type { AstNode, CapturedGraph } from "./ast.ts";
 
 const MIB = 1024 * 1024;
@@ -769,4 +769,104 @@ test("`analyze` reports a field read once outside its handler, also when the han
     ],
   };
   expect(analyze(graph).filter((d) => d.id === "handler-field-escape")).toHaveLength(1);
+});
+
+// handler-outer-read: handlers drain before the rest of `process`, so a temp
+// assigned outside a handler body is still unset when the handler reads it.
+const outerReadDecls: CapturedGraph["declarations"] = [
+  { kind: "state", name: "count", type: "f32", initial: 10 },
+  { kind: "message", name: "bump", capacity: 16, fields: [] },
+  { kind: "midiInput", name: "keys", capacity: 16 },
+];
+const readCount = (tempId: number): AstNode => ({
+  kind: "tempAssign",
+  tempId,
+  valueType: "f32",
+  value: { kind: "stateLoad", type: "f32", name: "count" },
+});
+const ref = (tempId: number): AstNode => ({ kind: "tempRef", tempId, type: "f32" });
+const storeCount = (value: AstNode): AstNode => ({
+  kind: "stateStore",
+  type: "f32",
+  name: "count",
+  value: { kind: "add", type: "f32", lhs: value, rhs: { kind: "literal", type: "f32", value: 1 } },
+});
+const outerReads = (graph: CapturedGraph): DiagnosticEntry[] =>
+  analyze(graph).filter((d) => d.id === "handler-outer-read");
+
+test.each([
+  ["message", (body: AstNode[]): AstNode => ({ kind: "messageOnReceive", name: "bump", body })],
+  [
+    "midi",
+    (body: AstNode[]): AstNode => ({ kind: "midiOnEvent", port: "keys", eventType: "cc", body }),
+  ],
+] as const)(
+  "`analyze` rejects a %s handler that reads a value read before it in process",
+  (_label, handler) => {
+    const graph: CapturedGraph = {
+      declarations: outerReadDecls,
+      statements: [readCount(0), handler([storeCount(ref(0))])],
+    };
+    expect(outerReads(graph)).toEqual([
+      expect.objectContaining({
+        severity: "error",
+        message: expect.stringMatching(
+          /read outside the handler[\s\S]*stable ID 'handler-outer-read'/,
+        ),
+      }),
+    ]);
+  },
+);
+
+test("`analyze` accepts a handler that reads its own values, including in a nested loop", () => {
+  const graph: CapturedGraph = {
+    declarations: outerReadDecls,
+    statements: [
+      {
+        kind: "messageOnReceive",
+        name: "bump",
+        body: [
+          readCount(0),
+          storeCount(ref(0)),
+          { kind: "forIndex", count: 2, depth: 0, body: [readCount(1), storeCount(ref(1))] },
+        ],
+      },
+      readCount(2),
+      storeCount(ref(2)),
+    ],
+  };
+  expect(outerReads(graph)).toEqual([]);
+});
+
+test("`analyze` rejects a value read in one handler and used in another", () => {
+  const graph: CapturedGraph = {
+    declarations: outerReadDecls,
+    statements: [
+      { kind: "messageOnReceive", name: "bump", body: [readCount(0)] },
+      {
+        kind: "midiOnEvent",
+        port: "keys",
+        eventType: "cc",
+        body: [{ kind: "forIndex", count: 2, depth: 0, body: [storeCount(ref(0))] }],
+      },
+    ],
+  };
+  expect(outerReads(graph)).toHaveLength(1);
+});
+
+test("`analyze` reports an outer read once per handler, however often the handler reuses it", () => {
+  const shared: AstNode = { kind: "mul", type: "f32", lhs: ref(0), rhs: ref(0) };
+  const graph: CapturedGraph = {
+    declarations: outerReadDecls,
+    statements: [
+      readCount(0),
+      readCount(1),
+      {
+        kind: "messageOnReceive",
+        name: "bump",
+        body: [storeCount(shared), storeCount(shared), storeCount(ref(1))],
+      },
+    ],
+  };
+  expect(outerReads(graph)).toHaveLength(1);
 });

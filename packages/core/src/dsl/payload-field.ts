@@ -6,20 +6,23 @@
  * capture, so the proxy knows only a field's *name*, not whether it was declared
  * `number` or `boolean`. Each field therefore defaults to the `f32` wire (a
  * declared `number` keeps its fraction) and is *sealed* to `bool` the moment the
- * field node is consumed in a boolean position. A declared `boolean` field is
- * typed `Node<'bool'>` by `MessageGraphPayload<T>`, so TypeScript only lets it
- * flow into those positions (`state.bool.write`, `select` cond, `not()`,
- * `emitIf` cond, a `bool` buffer write) — which makes the seal reliable: a
- * `boolean` field is always sealed before layout, and a `number` field never
- * reaches a bool position so it keeps the f32 default.
+ * field node is consumed in a boolean position (`state.bool.write`, `select`
+ * cond, `not()`, `emitIf` cond, a `bool` buffer write). A `number` field never
+ * reaches those positions, so it keeps the f32 default.
+ *
+ * A `boolean` field can also be used numerically (`f32(on)`, `bool(on)`, a
+ * forward into another payload) before or after it seals. Each field-read AST
+ * therefore records the type its expression was built against, and emit loads
+ * the field by its final wire type and converts to that recorded type.
  *
  * The field's wire type lives on the declaration (`decl.fields[].wireType`), the
  * single source of truth read by layout / emit / the transport encode sites / the
  * `?worklet` witness — so sealing here pins the value every consumer sees.
  */
 
-import type { MessageDeclAst } from "../compile/ast.ts";
-import { isWrappedNode, unwrapAst } from "../compile/capture.ts";
+import type { AstNode, MessageDeclAst } from "../compile/ast.ts";
+import { rebindAst, unwrapAst } from "../compile/capture.ts";
+import type { Node } from "../types.ts";
 
 /**
  * Hidden meta attached to an inbound message payload field node: which field of
@@ -46,13 +49,13 @@ export function payloadFieldMeta(v: unknown): PayloadFieldMeta | undefined {
 export function sealInboundFieldBool(value: unknown): void {
   const meta = payloadFieldMeta(value);
   if (meta === undefined) return;
-  const field = meta.decl.fields.find((f) => f.name === meta.field);
-  if (field === undefined || field.payloadElementType !== undefined) return;
+  // The payload proxy registers the field before it hands out the field Node.
+  const field = meta.decl.fields.find((f) => f.name === meta.field)!;
+  if (field.payloadElementType !== undefined) return;
   field.wireType = "bool";
-  // Keep the already-handed-out node consistent (the field is read once per
-  // handler, so this is the same AST every use references; inferAstType reads it).
-  if (isWrappedNode(value)) {
-    const ast = unwrapAst(value);
-    if (ast.kind === "messageFieldRead") ast.wireType = "bool";
-  }
+  // Expressions already built from this Node read it as f32; only uses from here
+  // on see the bool read.
+  const node = value as Node<"bool">;
+  const ast = unwrapAst(node) as Extract<AstNode, { kind: "messageFieldRead" }>;
+  if (ast.wireType !== "bool") rebindAst(node, { ...ast, wireType: "bool" });
 }

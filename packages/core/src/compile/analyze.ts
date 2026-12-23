@@ -487,6 +487,64 @@ function walkHandlerFieldEscape(
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// handler-outer-read: the reverse of handler-field-escape. Every handler drains
+// before the rest of `process` (Q38-b), but a `state.read()` / `buffer.read()`
+// pins its value into a temp local at its source position. A handler that uses
+// a value read outside its own body runs before that temp is assigned and sees
+// the local's zero. Detect statically.
+// ─────────────────────────────────────────────────────────────────────────
+
+const bodyOf = (node: AstNode): readonly AstNode[] =>
+  "body" in node && Array.isArray(node.body) ? node.body : [];
+
+function collectTempAssigns(nodes: readonly AstNode[], into: Set<number>): void {
+  for (const node of nodes) {
+    if (node.kind === "tempAssign") into.add(node.tempId);
+    collectTempAssigns(bodyOf(node), into);
+  }
+}
+
+function readsOuterTemp(
+  nodes: readonly AstNode[],
+  assigned: ReadonlySet<number>,
+  visited: Set<AstNode>,
+): boolean {
+  for (const node of nodes) {
+    if (visited.has(node)) continue;
+    visited.add(node);
+    if (node.kind === "tempRef" && !assigned.has(node.tempId)) return true;
+    if (readsOuterTemp(exprChildren(node), assigned, visited)) return true;
+    if (readsOuterTemp(bodyOf(node), assigned, visited)) return true;
+  }
+  return false;
+}
+
+function checkHandlerOuterRead(
+  statements: readonly AstNode[],
+  diagnostics: DiagnosticEntry[],
+): void {
+  for (const node of statements) {
+    let label: string;
+    if (node.kind === "messageOnReceive") label = `event "${node.name}".onReceive()`;
+    else if (node.kind === "midiOnEvent")
+      label = `midi port "${node.port}".onEvent("${node.eventType}")`;
+    else continue;
+    const assigned = new Set<number>();
+    collectTempAssigns(node.body, assigned);
+    if (!readsOuterTemp(node.body, assigned, new Set())) continue;
+    diagnostics.push({
+      id: "handler-outer-read",
+      severity: "error",
+      message:
+        `unworklet: ${label} uses a state / buffer value read outside the handler. Handlers ` +
+        `run before the rest of process, so that read has not happened yet when the handler ` +
+        `runs (= silent 0). Call .read() inside the handler body instead. ` +
+        `(stable ID 'handler-outer-read')`,
+    });
+  }
+}
+
 /**
  * A sysex emit's source `buffer.u8` must fit inside one content chunk
  * (`SYSEX_PER_CHUNK_BYTES - 4` payload bytes). A bigger buffer could never
@@ -622,6 +680,7 @@ export function analyze(graph: CapturedGraph): DiagnosticEntry[] {
   walkSysexBufferFit(graph, graph.statements, diagnostics);
   walkVecBufferFit(graph, graph.statements, diagnostics);
   walkHandlerFieldEscape(graph.statements, null, diagnostics, new Set());
+  checkHandlerOuterRead(graph.statements, diagnostics);
   walkSampleLoops(graph.statements, diagnostics);
   walkForTypeErrors(graph.statements, diagnostics);
   return diagnostics;
