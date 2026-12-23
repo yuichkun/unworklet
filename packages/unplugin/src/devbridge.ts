@@ -29,14 +29,20 @@ export type DevStateBuffer = {
   type: DevSlotType;
   length: number;
   data: number[];
-  /** Exact decimal elements for i64; `data` is its approximate chart projection. */
+  /**
+   * Exact text of every element when `data` cannot carry it over JSON: decimal
+   * i64 elements (`data` is their approximate chart projection), and float
+   * buffers holding NaN or ±Infinity (which JSON turns into `null`).
+   */
   exactData?: string[];
   downsampled: boolean;
 };
 
 /**
  * Decode a node's dumped slots into JSON-safe live values: scalars carry their
- * decoded value (i64 as a decimal string — JSON has no bigint); buffers carry
+ * decoded value (i64 as a decimal string — JSON has no bigint — and a non-finite
+ * float as `"NaN"` / `"Infinity"` / `"-Infinity"`, which JSON would turn into
+ * `null`); buffers carry
  * their decoded elements, stride-downsampled to `maxBufferPoints` when larger
  * (`length` always reports the true element count). The worklet already copied
  * the bytes — downsampling here only keeps the wire light.
@@ -58,12 +64,14 @@ export function splitSlots(
         { length: downsampled ? maxBufferPoints : length },
         (_, i) => src[Math.floor(i * stride)]!,
       );
+      const data = sampled.map(Number);
+      const inexact = s.type === "i64" || !data.every(Number.isFinite);
       buffers.push({
         name: s.name,
         type: s.type,
         length,
-        data: sampled.map(Number),
-        ...(s.type === "i64" ? { exactData: sampled.map(String) } : {}),
+        data,
+        ...(inexact ? { exactData: sampled.map(String) } : {}),
         downsampled,
       });
     } else {
@@ -74,7 +82,8 @@ export function splitSlots(
         name: s.name,
         kind: s.kind,
         type: s.type,
-        value: typeof v === "bigint" ? v.toString() : v,
+        value:
+          typeof v === "bigint" || (typeof v === "number" && !Number.isFinite(v)) ? String(v) : v,
       });
     }
   }

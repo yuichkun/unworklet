@@ -157,6 +157,10 @@ test("scalar histories cap at 150 polls, exclude i64, and prune removed nodes an
   );
   expect(state.getHistory("synth", "gate")).toEqual(Array(150).fill(1));
   shared.mutate((snapshot) => {
+    snapshot.nodes[0]!.scalars[0]!.value = "NaN";
+  });
+  expect(state.getHistory("synth", "level")).toHaveLength(150);
+  shared.mutate((snapshot) => {
     snapshot.nodes[0]!.scalars = snapshot.nodes[0]!.scalars.filter((slot) => slot.name === "level");
     snapshot.nodes.pop();
   });

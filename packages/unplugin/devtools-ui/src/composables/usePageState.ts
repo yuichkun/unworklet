@@ -1,7 +1,7 @@
 import { inject, onBeforeUnmount, onMounted, ref, type Ref } from "vue";
 import { getPanelRpc, type PanelRpc } from "../lib/rpc";
 
-export type PageSnapshots<T> = { pages: Record<string, T> };
+export type PageSnapshots<T> = { pages: Record<string, T>; revisions: Record<string, number> };
 export const PAGE_SELECTION = "unworklet:page-id";
 
 export function usePageState<T>(
@@ -26,11 +26,12 @@ export function usePageState<T>(
       connected?.(rpc);
       let previous: unknown = Symbol();
       const update = (value: unknown): void => {
-        const next = (value as PageSnapshots<T> | undefined)?.pages?.[pageId];
-        // Shared-state patches preserve untouched pages; their updates must not add history samples.
-        if (next === previous) return;
-        previous = next;
-        apply(next);
+        const snapshots = value as PageSnapshots<T> | undefined;
+        const revision = snapshots?.revisions?.[pageId];
+        // Every update carries all pages; another page's update must not add history samples.
+        if (revision !== undefined && revision === previous) return;
+        previous = revision;
+        apply(snapshots?.pages?.[pageId]);
       };
       update(shared.value());
       unsubscribe = shared.on("updated", update);

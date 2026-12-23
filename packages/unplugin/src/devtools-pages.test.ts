@@ -61,7 +61,15 @@ test("all telemetry keeps separate snapshots for same node IDs and rejects anoth
       await s.call(`page-${kind}-update`, { pageId: "b", data: { marker: "B" } }, s.b);
       await s.call(`page-${kind}-update`, { pageId: "a", data: { marker: "wrong" } }, s.b);
       await s.call(`page-${kind}-update`, { pageId: "unknown", data: {} }, s.a);
-      expect(s.read(kind)).toEqual({ pages: { a: { marker: "A" }, b: { marker: "B" } } });
+      const { pages, revisions } = s.read(kind);
+      expect(pages).toEqual({ a: { marker: "A" }, b: { marker: "B" } });
+      expect(Object.keys(revisions).sort()).toEqual(["a", "b"]);
+      const before = revisions.a;
+      await s.call(`page-${kind}-update`, { pageId: "b", data: { marker: "B" } }, s.b);
+      expect(s.read(kind).revisions.a).toBe(before);
+      expect(s.read(kind).revisions.b).not.toBe(revisions.b);
+      await s.call(`page-${kind}-update`, { pageId: "a", data: { marker: "A" } }, s.a);
+      expect(s.read(kind).revisions.a).not.toBe(before);
     }
     await s.call("page-open", { ...page("a"), title: "Hijack" }, s.b);
     expect(s.read("pages").pages.map((p: any) => p.title)).toEqual(["Same app", "Same app"]);
@@ -88,7 +96,8 @@ test("injection requires the selected live page and declared input; closing only
     await s.call("page-close", { pageId: "a" }, s.a);
     await s.call("unworklet:page-midi-inject", command("a"));
     expect(s.read("pages").pages).toEqual([page("b")]);
-    expect(s.read("midi")).toEqual({ pages: { b: midi } });
+    expect(s.read("midi").pages).toEqual({ b: midi });
+    expect(Object.keys(s.read("midi").revisions)).toEqual(["b"]);
     expect(s.read("midi-inject").commands.map((c: any) => c.pageId)).toEqual(["b"]);
     await s.call("page-state-update", { pageId: "a", data: { nodes: ["late"] } }, s.a);
     expect(s.read("state").pages.a).toBeUndefined();
@@ -239,7 +248,7 @@ test("unscoped keys and update RPCs preserve raw latest-snapshot compatibility",
     await s.call("page-close", { pageId: "b" }, s.b);
     for (const [kind, value] of Object.entries(snapshots())) {
       expect(s.raw(kind)).toEqual(value);
-      expect(s.read(kind)).toEqual({ pages: {} });
+      expect(s.read(kind)).toEqual({ pages: {}, revisions: {} });
     }
   } finally {
     s.dispose();

@@ -65,6 +65,37 @@ test("splitSlots: i64 is decoded to a decimal STRING (JSON has no bigint)", () =
   expect(typeof scalars[0]!.value).toBe("string");
 });
 
+test("splitSlots: non-finite float values survive the JSON wire as text", () => {
+  const wire = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+  const { scalars, buffers } = wire(
+    splitSlots(
+      [
+        scalar("level", "state", "f32", Number.NaN),
+        scalar("peak", "state", "f64", Number.POSITIVE_INFINITY),
+        scalar("floor", "param", "f32", Number.NEGATIVE_INFINITY),
+        scalar("ok", "state", "f32", 0.5),
+        {
+          name: "delay",
+          kind: "buffer",
+          type: "f32",
+          data: f32BufferBytes([1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]),
+        },
+        { name: "clean", kind: "buffer", type: "f32", data: f32BufferBytes([0.5, -0.25]) },
+      ],
+      512,
+    ),
+  );
+  expect(scalars.map((s) => s.value)).toEqual(["NaN", "Infinity", "-Infinity", 0.5]);
+  expect(buffers[0]!.exactData).toEqual(["1", "NaN", "Infinity", "-Infinity"]);
+  expect(buffers[1]).toEqual({
+    name: "clean",
+    type: "f32",
+    length: 2,
+    data: [0.5, -0.25],
+    downsampled: false,
+  });
+});
+
 test("splitSlots: a small buffer is sent in full, not downsampled", () => {
   const { buffers } = splitSlots(
     [{ name: "pattern", kind: "buffer", type: "u8", data: u8BufferBytes([10, 20, 30, 40]) }],

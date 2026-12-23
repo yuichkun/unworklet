@@ -79,7 +79,7 @@ const fmtLatency = (ms: number): string => (ms > 0 ? `${ms.toFixed(2)} ms` : "â€
           unworklet node's output here.
         </div>
         <div v-else class="audio-grid">
-          <article v-for="p in ports" :key="portLabel(p)" class="port-section">
+          <article v-for="p in ports" :key="`${p.nodeId}.${p.portName}`" class="port-section">
             <header class="port-head">
               <span class="port-head-name mono">{{ portLabel(p) }}</span>
             </header>

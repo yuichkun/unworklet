@@ -2,11 +2,12 @@ import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { type App, createApp, nextTick, ref } from "vue";
 
 import { splitSlots } from "../../../src/devbridge";
-import { type LiveNodeState } from "../composables/useLiveState";
+import { type LiveNodeState, normalizeLiveState } from "../composables/useLiveState";
 import LiveStateView from "./LiveStateView.vue";
 
 const fixture = vi.hoisted(() => ({ nodes: null as unknown, history: [] as number[] }));
-vi.mock("../composables/useLiveState", () => ({
+vi.mock("../composables/useLiveState", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../composables/useLiveState")>()),
   useLiveState: () => ({
     nodes: fixture.nodes,
     totalScalars: ref(0),
@@ -111,6 +112,63 @@ test("i64 list renders exact decimal values while charts disclose their approxim
   await nextTick();
   expect(root.querySelector(".list-dump")!.textContent).toBe(`[${exactData.join(", ")}]`);
   expect(root.textContent).not.toContain("approximate");
+});
+
+test("NaN and ±Infinity from the page bridge are shown as text and left out of charts", async () => {
+  const scalarSlot = (name: string, value: number) => ({
+    name,
+    kind: "state" as const,
+    type: "f32" as const,
+    data: new Uint8Array(Float32Array.of(value).buffer),
+  });
+  const values = [1, Number.NaN, -1, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+  const { scalars, buffers } = splitSlots(
+    [
+      scalarSlot("level", Number.NaN),
+      scalarSlot("peak", Number.POSITIVE_INFINITY),
+      scalarSlot("ok", 0.5),
+      {
+        name: "delay",
+        kind: "buffer",
+        type: "f32",
+        data: new Uint8Array(Float32Array.from(values).buffer),
+      },
+    ],
+    512,
+  );
+  const wire = JSON.parse(
+    JSON.stringify({ nodes: [{ id: "n1", displayName: "blowup", scalars, buffers }] }),
+  );
+  nodes.value = normalizeLiveState(wire).nodes;
+  app = createApp(LiveStateView);
+  app.mount(root);
+  frame(0);
+  const text = root.textContent!;
+  expect(text).toContain("NaN");
+  expect(text).toContain("Infinity");
+  expect(text).toContain("0.500");
+  const finite = (calls: unknown[][]) =>
+    calls.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
+  context.moveTo.mockClear();
+  context.lineTo.mockClear();
+  frame(1);
+  expect(finite(context.moveTo.mock.calls)).toBe(true);
+  expect(finite(context.lineTo.mock.calls)).toBe(true);
+  // Only the baseline is stroked: no waveform segment bridges a non-finite element.
+  expect(context.lineTo.mock.calls).toEqual([[120, 40]]);
+  expect(context.moveTo).toHaveBeenCalledTimes(3);
+  const select = root.querySelector<HTMLSelectElement>(".repr-select")!;
+  select.value = "bar";
+  select.dispatchEvent(new Event("change"));
+  await nextTick();
+  fills.length = 0;
+  frame(2);
+  expect(fills).toHaveLength(2);
+  for (const bar of fills) expect(Number.isFinite(bar.y) && Number.isFinite(bar.h)).toBe(true);
+  select.value = "list";
+  select.dispatchEvent(new Event("change"));
+  await nextTick();
+  expect(root.querySelector(".list-dump")!.textContent).toBe("[1, NaN, -1, Infinity, -Infinity]");
 });
 
 test("ordinary integer buffers keep their numeric list rendering", async () => {
