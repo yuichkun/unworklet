@@ -209,6 +209,52 @@ process(() => {
   expect(diagnostics(src)).toEqual([]);
 });
 
+test.each([
+  ["two output channels", "", "out.left[i] = out.right[i] = input.ch(0)[i] * 2;"],
+  [
+    "a buffer then an output channel",
+    "const buf = state.buffer.f32({ size: 4 });\n",
+    "out.left[i] = buf[0] = input.ch(0)[i] * 2;",
+  ],
+])("a chained index write through %s reports NO diagnostics (#232)", (_name, decls, body) => {
+  const src = `const input = audioInput({ channels: 1, name: "main" });
+const out = audioOutput({ channels: 2, name: "main" });
+${decls}process(() => {
+  forSample((i) => {
+    ${body}
+  });
+});`;
+  expect(diagnostics(src)).toEqual([]);
+});
+
+test("an array of buffers indexes the array, then the buffer (#229)", () => {
+  const src = `const input = audioInput({ channels: 2, name: "main" });
+const out = audioOutput({ channels: 2, name: "main" });
+const lines = [state.buffer.f32({ size: 4 }), state.buffer.f32({ size: 4 })];
+process(() => {
+  forSample((i) => {
+    for (let c = 0; c < 2; c++) {
+      lines[c][0] = input.ch(c)[i];
+      out.ch(c)[i] = lines[c][0] * 2 + lines[c].read(0);
+    }
+  });
+});`;
+  expect(diagnostics(src)).toEqual([]);
+});
+
+test("an aliased or constrained Node parameter lowers its operators (#188)", () => {
+  const src = `type Sample = Node<"f32">;
+const out = audioOutput({ channels: 1, name: "main" });
+const twice = (x: Sample) => x * 2;
+const half = <T extends Node<"f32">>(x: T) => x / 2;
+process(() => {
+  forSample((i) => {
+    out.ch(0)[i] = twice(half(f32(0.25)));
+  });
+});`;
+  expect(diagnostics(src)).toEqual([]);
+});
+
 // ───────────────────────── $prev carries its concrete scalar ────────────────
 // The lowering rewrites `$prev` inside a defineSubgraph method to a typed slot
 // read (`state.<scalar>(0).read()` → Node<scalar>), so the editor must give `$prev`
