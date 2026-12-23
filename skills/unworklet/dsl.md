@@ -310,6 +310,9 @@ audioOutput<C>({ channels: C, name: string }): AudioOutputHandle<C>
   getters present **only when `channels === 2`**; on a non-stereo port they
   throw, pointing you at `.ch(...)`. — [cite: packages/core/src/dsl/declarations.ts :: `function defineStereoOnlyGuards(`]
 - Input view: `view.at(i) → Node<"f32">`. Output view: `view.at(i).write(v)`.
+- Every output sample starts each `process()` call at 0, as in a native
+  `AudioWorkletProcessor`: a sample you do not write in a quantum is silent,
+  not the value written there in an earlier quantum.
 - In `.uwk.ts`: `input.left[i]` / `out.ch(c)[i] = v` (index sugar, §2).
 
 ### Params — `param.f32`
@@ -367,7 +370,9 @@ state.buffer.f32({ size: number }): Buffer<"f32">
   `read`/`write`, `[0, size-4]` for the 4-lane `loadVec`/`storeVec` — instead of
   trapping or touching a neighboring region. Out-of-range reads return the
   nearest element's value; wrap-around (a circular delay line) is still yours to
-  express with `% size`.
+  express with `% size`. A runtime `readInterpolated` position saturates the
+  same way, to `[0, size-1]` (`NaN` reads as `0`), so a position past the end
+  reads the last element.
 - `loadVec` / `storeVec` require `size >= 4`. A lane window covers 4 elements,
   so a smaller buffer has no in-bounds offset to saturate to — the declaration
   rejects the call at capture (`simd-buffer-too-small`) rather than emit a
@@ -697,6 +702,11 @@ reduction is bounded by 32 steps for `f32` and 186 for `f64`; ordinary nearby
 exponents need fewer steps. This does not bypass the separate state/buffer-store
 subnormal flush or audio-output non-finite scrub.
 
+`sin` and `cos` are within 4e-6 of the exact value for |x| up to 1e9, and `tan`
+is `sin(x) / cos(x)`. Beyond 1e9 the error grows in proportion to |x| (about
+1e-4 at 1e12), and past about 1e15 the result is meaningless, though still
+within ±1. `tanh` is within 3e-6 relative for any input, near 0 included.
+
 `pow` gives what JavaScript's `**` gives, special values included: a negative
 base with a fractional exponent is `NaN`, `x ** 0` is 1, `0 ** -1` is `Infinity`.
 An integral exponent up to ±127 is multiplied out, so `x ** 2` equals `x * x` and
@@ -795,7 +805,10 @@ the quantum const-fold into that target's WASM. One WASM serves one
 (rate, quantum) pair. `renderQuantumSize` is the `AudioContext`'s
 `renderQuantumSize` (a context created with a `renderSizeHint` renders that many
 samples per call); it must be a positive integer, else `compile` throws
-`TypeError`. A JS-literal `.at(k)` offset must lie in `[0, renderQuantumSize - 1]`.
+`TypeError`. A JS-literal `.at(k)` offset must lie in `[0, renderQuantumSize - 1]`;
+a runtime `Node<"i32">` offset on an audio input, audio output or param
+saturates to that range, so `input.ch(0).at(i.sub(1))` at sample 0 reads sample
+0 of the same channel instead of trapping or reading a neighbor.
 
 ---
 

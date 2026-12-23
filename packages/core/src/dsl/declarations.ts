@@ -147,8 +147,8 @@ function liftOffset(i: Node<"i32"> | number, target: string): AstNode {
  * Lift a sample offset for an audio I/O / `param` `.at(k)` access, range-checking
  * a JS-literal offset against `[0, ctx.renderQuantumSize - 1]` (Q68) of the
  * capture's compile target. A `Node<'i32'>` offset (= a `forSample` loop counter
- * or computed index) is unrestricted — only compile-time-literal offsets are
- * bounded here. Stable ID `audio-sample-offset-out-of-range`.
+ * or computed index) saturates to that range in the emitted WASM instead.
+ * Stable ID `audio-sample-offset-out-of-range`.
  */
 function liftSampleOffset(i: Node<"i32"> | number, ctx: string): AstNode {
   const { renderQuantumSize } = getCurrentCapture();
