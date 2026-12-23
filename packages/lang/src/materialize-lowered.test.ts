@@ -1205,8 +1205,8 @@ process(() => {
 });
 
 test("a filename that names a DSL function the processor calls still yields a loadable module", async () => {
-  // `tanh.uwk.ts` derived the export name `tanh`, beside the injected
-  // `import { tanh } from "@unworklet/core"` — a duplicate declaration.
+  // The filename derives the export name `tanh`, which the injected
+  // `import { tanh } from "@unworklet/core"` already binds.
   dir = mkdtempSync(path.join(LANG, ".mat-core-name-"));
   const src = path.join(dir, "tanh.uwk.ts");
   writeFileSync(
@@ -1297,8 +1297,8 @@ process(() => {
 
 test("a package export with a separate types condition is lowered from its runtime target, not its declarations", async () => {
   // TypeScript always matches the `types` condition, so a package that ships
-  // declarations beside its `.uwk.ts` resolved to the `.d.ts` — and the load
-  // lowered declarations instead of the subgraph. Reported by @codex on #263.
+  // declarations beside its `.uwk.ts` resolves to the `.d.ts` unless
+  // declaration files are left out of the lookup.
   dir = mkdtempSync(path.join(LANG, ".mat-package-types-"));
   const lib = path.join(dir, "node_modules", "dsp-lib");
   mkdirSync(path.join(lib, "src"), { recursive: true });
@@ -1344,9 +1344,8 @@ process(() => {
 });
 
 test("a lazy import of a package that is not installed fails when it is used, not when it is loaded", async () => {
-  // The lazy-target tolerance covered siblings only: a package specifier that
-  // did not resolve threw before the lazy handling, so an optional loader that
-  // never runs killed the whole load. Reported by @codex on #263.
+  // A module may ship a loader for an optional package that is not installed;
+  // the load must fail only when that loader runs.
   dir = mkdtempSync(path.join(LANG, ".mat-package-lazy-missing-"));
   const src = path.join(dir, "lib.uwk.ts");
   writeFileSync(
