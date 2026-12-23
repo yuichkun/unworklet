@@ -225,38 +225,33 @@ type WorkletState = {
   readonly eventRings: readonly EventRingSlotDescriptor[];
   readonly eventRingSabOffsets: readonly number[];
   readonly eventRingsWasmViews: readonly Uint8Array[];
-  readonly eventRingsSabViews: readonly Uint8Array[];
   /**
-   * Slot-region-only views (= the ring minus its 12-byte header), pre-bound for
-   * the out-ring publish bulk copy. The bulk copy must NOT span the header: the
-   * SAB header is written solely by the release `Atomics.store(head)`, so a
-   * consumer that acquire-loads the new head synchronizes-with the slot writes.
-   * A whole-ring copy would also write head with a plain store before the
-   * release, and a consumer could read-from that plain write and miss the
-   * happens-before on the slots (a torn read).
+   * Per-slot and per-content-chunk views of each event ring, pre-bound so the
+   * SAB publish copies only the slots written since the last publish (with the
+   * content chunk each owns) without allocating. Slot views exclude the 12-byte
+   * header: the SAB header is written solely by the release
+   * `Atomics.store(head)`, so a consumer that acquire-loads the new head
+   * synchronizes-with the slot writes. Shared views are bound on SAB only.
    */
-  readonly eventRingsWasmSlotViews: readonly Uint8Array[];
-  readonly eventRingsSabSlotViews: readonly Uint8Array[];
+  readonly eventEgressWasm: readonly SabIngressRing[];
+  readonly eventEgressShared: readonly SabIngressRing[];
   /** Per-ring header (head / tail / overflow) Int32Array view = for SAB Atomics.store */
   readonly eventRingsWasmHeaderViews: readonly Int32Array[];
   readonly eventRingsSabHeaderViews: readonly Int32Array[];
   /**
    * §4.3 content buffer per-ring view (non-null only for events with a
-   * typed-array field, zipped with ring index). WASM = the read source (both
-   * transports); SAB = the mirror target (SAB only).
+   * typed-array field, zipped with ring index), read by the postMessage frame.
    */
   readonly eventContentWasmViews: ReadonlyArray<Uint8Array | null>;
-  readonly eventContentSabViews: ReadonlyArray<Uint8Array | null>;
   /**
-   * For the postMessage path = per event ring, the "head value already sent to
-   * main at the end of the previous quantum" / "the same overflow value". Only
-   * when the next quantum detects "currentHead != lastSent" or
-   * "currentOverflow != lastSent" is the diff delivered via port.postMessage
-   * (an unchanged quantum is skipped). Not referenced on the SAB path (main
-   * observes the SAB mirror copy directly via rAF polling).
+   * Per event ring, the head / overflow already handed to main (posted in a
+   * frame, or published to the SAB). Only slots past the last head are copied,
+   * and an unchanged ring is skipped.
    */
   readonly lastSentEventHeads: number[];
   readonly lastSentEventOverflows: number[];
+  /** SAB path: the WASM tail last published, so a tail-only change (drop or ack) still publishes. */
+  readonly lastSentEventTails: number[];
   /**
    * postMessage-path egress buffer pool (see `egressFrame.ts` for the wire
    * format and the ownership ping-pong). Buffers arrive from main via
@@ -313,20 +308,16 @@ type WorkletState = {
   /** Pre-bound DataView over all of WASM memory (for writing wire bytes / the atSample u32). */
   readonly midiWasmDataView: DataView | null;
   readonly midiRingsWasmHeaderViews: readonly Int32Array[];
-  /**
-   * Slot-region-only views (ring minus the 12-byte header) for the header-safe
-   * bulk copy on both directions (out publish / in mirror). The header is
-   * carried solely by the `Atomics` header words, never the plain bulk copy.
-   */
-  readonly midiRingsWasmSlotViews: readonly Uint8Array[];
-  readonly midiRingsSabSlotViews: readonly Uint8Array[];
+  /** Out ports on SAB: per-slot and per-sysex-chunk views, as for event rings (null for in ports). */
+  readonly midiEgressWasm: ReadonlyArray<SabIngressRing | null>;
+  readonly midiEgressShared: ReadonlyArray<SabIngressRing | null>;
   readonly midiRingsSabHeaderViews: readonly Int32Array[];
   /** sysex content region view (non-null only for the sysex port, §4.3). Zipped with ring index. */
   readonly sysexContentWasmViews: ReadonlyArray<Uint8Array | null>;
-  readonly sysexContentSabViews: ReadonlyArray<Uint8Array | null>;
-  /** For the out port (event-like) postMessage path = the head / overflow sent in the previous quantum. */
+  /** For the out port (event-like) = the head / overflow already handed to main. */
   readonly lastSentMidiHeads: number[];
   readonly lastSentMidiOverflows: number[];
+  readonly lastSentMidiTails: number[];
   /**
    * For the in port (message-like) postMessage path = events that main sent via
    * `port.postMessage({ kind:'midi', ... })`, accumulated on the audio thread
@@ -480,64 +471,98 @@ type ProcessorOptionsBag = {
   };
 };
 
+/**
+ * Publish one WASM out ring's news into its SAB mirror: the slots written since
+ * the last publish and the content chunks they own, then the header. A ring
+ * with no subscriber on main is emptied first, so its emits are dropped (as the
+ * postMessage path drops frames nobody listens to) instead of waiting in the
+ * ring for a later subscriber. Never waits: a busy reader keeps the backlog in
+ * WASM for a later publication.
+ */
+function publishSabRing(
+  access: Int32Array,
+  accessIndex: number,
+  subscribedIndex: number,
+  wasmH: Int32Array,
+  sabH: Int32Array,
+  wasm: SabIngressRing,
+  shared: SabIngressRing,
+  lastHeads: number[],
+  lastTails: number[],
+  lastOverflows: number[],
+  ringIndex: number,
+): void {
+  if (Atomics.load(access, subscribedIndex) === 0) wasmH[1] = wasmH[0]!;
+  const head = wasmH[0]!;
+  const tail = wasmH[1]!;
+  const overflow = wasmH[2]!;
+  const lastHead = lastHeads[ringIndex]!;
+  if (head === lastHead && tail === lastTails[ringIndex] && overflow === lastOverflows[ringIndex])
+    return;
+  if (Atomics.compareExchange(access, accessIndex, 0, 1) !== 0) return;
+  try {
+    // drop-oldest (or the drop above) may have moved tail past the last
+    // published head; the slots before it are gone.
+    for (
+      let at = ringLeads(tail, lastHead) ? tail : lastHead;
+      ringLeads(head, at);
+      at = (at + 1) | 0
+    ) {
+      const slot = ringSlotIndex(at, wasm.capacity);
+      shared.slots[slot]!.set(wasm.slots[slot]!);
+      if (shared.contentBytes > 0) shared.content[slot]!.set(wasm.content[slot]!);
+    }
+    atomicMonotoneMax(sabH, 1, tail);
+    Atomics.store(sabH, 2, overflow);
+    Atomics.store(sabH, 0, head);
+    lastHeads[ringIndex] = head;
+    lastTails[ringIndex] = tail;
+    lastOverflows[ringIndex] = overflow;
+  } finally {
+    Atomics.store(access, accessIndex, 0);
+  }
+}
+
 /** Publish retained output without advancing DSP, including between render quanta. */
 function publishSabEgress(state: WorkletState): void {
   if (state.transport !== "sab") return;
-  // event ring copy — SAB path: slot-region bulk copy (NOT the header) +
-  // header Atomics commits. The postMessage path is handled by the pooled
-  // egress frame below, shared with the MIDI out rings (`egressFrame.ts`).
-  if (state.eventRings.length > 0 && state.eventRingsBuffer !== null) {
-    const sabSlotViews = state.eventRingsSabSlotViews;
-    const wasmSlotViews = state.eventRingsWasmSlotViews;
-    const wasmHeaders = state.eventRingsWasmHeaderViews;
-    const sabHeaders = state.eventRingsSabHeaderViews;
-    for (let i = 0; i < state.eventRings.length; i++) {
-      const access = state.egressAccess!;
-      // A busy reader owns a complete snapshot in progress. Keep the WASM
-      // backlog for a later publication; the audio thread never waits for main.
-      if (Atomics.compareExchange(access, i, 0, 1) !== 0) continue;
-      try {
-        const wasmH = wasmHeaders[i]!;
-        const currentHead = wasmH[0]!;
-        const currentTail = wasmH[1]!;
-        const currentOverflow = wasmH[2]!;
-        sabSlotViews[i]!.set(wasmSlotViews[i]!);
-        const contentWasm = state.eventContentWasmViews[i];
-        const contentSab = state.eventContentSabViews[i];
-        if (contentWasm !== null && contentSab !== null) contentSab.set(contentWasm);
-        const sabH = sabHeaders[i]!;
-        atomicMonotoneMax(sabH, 1, currentTail);
-        Atomics.store(sabH, 2, currentOverflow);
-        Atomics.store(sabH, 0, currentHead);
-      } finally {
-        Atomics.store(access, i, 0);
-      }
-    }
+  // The postMessage path is handled by the pooled egress frame below, shared
+  // with the MIDI out rings (`egressFrame.ts`).
+  const access = state.egressAccess;
+  if (access === null) return;
+  const outRings = state.eventRings.length + state.midiRings.length;
+  for (let i = 0; i < state.eventRings.length; i++) {
+    publishSabRing(
+      access,
+      i,
+      outRings + i,
+      state.eventRingsWasmHeaderViews[i]!,
+      state.eventRingsSabHeaderViews[i]!,
+      state.eventEgressWasm[i]!,
+      state.eventEgressShared[i]!,
+      state.lastSentEventHeads,
+      state.lastSentEventTails,
+      state.lastSentEventOverflows,
+      i,
+    );
   }
-
   for (let i = 0; i < state.midiRings.length; i++) {
-    if (state.midiRings[i]!.direction !== "out") continue;
-    const wasmH = state.midiRingsWasmHeaderViews[i]!;
-    if (state.midiRingsBuffer !== null) {
-      const access = state.egressAccess!;
-      const accessIndex = state.eventRings.length + i;
-      if (Atomics.compareExchange(access, accessIndex, 0, 1) !== 0) continue;
-      try {
-        const currentHead = wasmH[0]!;
-        const currentTail = wasmH[1]!;
-        const currentOverflow = wasmH[2]!;
-        state.midiRingsSabSlotViews[i]!.set(state.midiRingsWasmSlotViews[i]!);
-        const sysexWasm = state.sysexContentWasmViews[i];
-        const sysexSab = state.sysexContentSabViews[i];
-        if (sysexWasm !== null && sysexSab !== null) sysexSab.set(sysexWasm);
-        const sabH = state.midiRingsSabHeaderViews[i]!;
-        atomicMonotoneMax(sabH, 1, currentTail);
-        Atomics.store(sabH, 2, currentOverflow);
-        Atomics.store(sabH, 0, currentHead);
-      } finally {
-        Atomics.store(access, accessIndex, 0);
-      }
-    }
+    const shared = state.midiEgressShared[i]!;
+    if (shared === null) continue;
+    const accessIndex = state.eventRings.length + i;
+    publishSabRing(
+      access,
+      accessIndex,
+      outRings + accessIndex,
+      state.midiRingsWasmHeaderViews[i]!,
+      state.midiRingsSabHeaderViews[i]!,
+      state.midiEgressWasm[i]!,
+      shared,
+      state.lastSentMidiHeads,
+      state.lastSentMidiTails,
+      state.lastSentMidiOverflows,
+      i,
+    );
   }
 }
 
@@ -897,18 +922,14 @@ export function makeWorkletNamespaceFromMeta(meta: WorkletMeta): WorkletNamespac
       const eventContentBuffer = opts.processorOptions?.eventContentBuffer ?? null;
       const eventContentSabOffsets = opts.processorOptions?.eventContentSabOffsets ?? [];
       const eventRingsWasmViews: Uint8Array[] = [];
-      const eventRingsSabViews: Uint8Array[] = [];
-      const eventRingsWasmSlotViews: Uint8Array[] = [];
-      const eventRingsSabSlotViews: Uint8Array[] = [];
+      const eventEgressWasm: SabIngressRing[] = [];
+      const eventEgressShared: SabIngressRing[] = [];
       const eventRingsWasmHeaderViews: Int32Array[] = [];
       const eventRingsSabHeaderViews: Int32Array[] = [];
       const eventContentWasmViews: Array<Uint8Array | null> = [];
-      const eventContentSabViews: Array<Uint8Array | null> = [];
-      // For the postMessage path = track each ring's "head / overflow already sent
-      // in the previous quantum" (the path that sends only the diff in the next
-      // quantum). The SAB path never references it, so it stays at the initial 0.
       const lastSentEventHeads = eventRings.map(() => 0);
       const lastSentEventOverflows = eventRings.map(() => 0);
+      const lastSentEventTails = eventRings.map(() => 0);
       const egressPool: Array<{ buffer: ArrayBuffer; dv: DataView; u8: Uint8Array }> = [];
       // Bound here, off the hot path: process() rewrites these two in place
       // rather than building a fresh envelope + transfer list per quantum.
@@ -924,36 +945,32 @@ export function makeWorkletNamespaceFromMeta(meta: WorkletMeta): WorkletNamespac
       for (let i = 0; i < eventRings.length; i++) {
         const ring = eventRings[i]!;
         const ringTotalBytes = 12 + ring.capacity * ring.slotSize;
-        eventRingsWasmViews.push(new Uint8Array(memory.buffer, ring.wasmRingBase, ringTotalBytes));
-        eventRingsWasmSlotViews.push(
-          new Uint8Array(memory.buffer, ring.wasmRingBase + 12, ringTotalBytes - 12),
-        );
+        const wasmRing = new Uint8Array(memory.buffer, ring.wasmRingBase, ringTotalBytes);
+        eventRingsWasmViews.push(wasmRing);
         eventRingsWasmHeaderViews.push(new Int32Array(memory.buffer, ring.wasmRingBase, 3));
+        const content = ring.payloadContent;
+        const wasmContent =
+          content === undefined
+            ? null
+            : new Uint8Array(memory.buffer, content.wasmBase, content.capacity);
+        eventContentWasmViews.push(wasmContent);
         if (eventRingsBuffer !== null) {
-          eventRingsSabViews.push(
-            new Uint8Array(eventRingsBuffer, eventRingSabOffsets[i]!, ringTotalBytes),
-          );
-          eventRingsSabSlotViews.push(
-            new Uint8Array(eventRingsBuffer, eventRingSabOffsets[i]! + 12, ringTotalBytes - 12),
-          );
           eventRingsSabHeaderViews.push(
             new Int32Array(eventRingsBuffer, eventRingSabOffsets[i]!, 3),
           );
-        }
-        const content = ring.payloadContent;
-        if (content !== undefined) {
-          eventContentWasmViews.push(
-            new Uint8Array(memory.buffer, content.wasmBase, content.capacity),
-          );
           const sabOffset = eventContentSabOffsets[i];
-          eventContentSabViews.push(
-            eventContentBuffer !== null && sabOffset !== undefined
-              ? new Uint8Array(eventContentBuffer, sabOffset, content.capacity)
-              : null,
+          eventEgressWasm.push(bindSabIngress(wasmRing, wasmContent, ring.capacity, -1, false));
+          eventEgressShared.push(
+            bindSabIngress(
+              new Uint8Array(eventRingsBuffer, eventRingSabOffsets[i]!, ringTotalBytes),
+              content !== undefined && eventContentBuffer !== null && sabOffset !== undefined
+                ? new Uint8Array(eventContentBuffer, sabOffset, content.capacity)
+                : null,
+              ring.capacity,
+              -1,
+              false,
+            ),
           );
-        } else {
-          eventContentWasmViews.push(null);
-          eventContentSabViews.push(null);
         }
       }
 
@@ -1018,9 +1035,11 @@ export function makeWorkletNamespaceFromMeta(meta: WorkletMeta): WorkletNamespac
         (eventRingsBuffer !== null ||
           (midiRingsBuffer !== null && midiRingsMeta.some((ring) => ring.direction === "out"))) &&
         (egressAccessBuffer === null ||
-          egressAccessBuffer.byteLength < (eventRings.length + midiRingsMeta.length) * 4)
+          egressAccessBuffer.byteLength < (eventRings.length + midiRingsMeta.length) * 2 * 4)
       ) {
-        throw new Error("unworklet: SAB out-rings require an egress access word for each ring");
+        throw new Error(
+          "unworklet: SAB out-rings require an egress access and subscription word for each ring",
+        );
       }
       const egressAccess = egressAccessBuffer === null ? null : new Int32Array(egressAccessBuffer);
       const ingressAccessBuffer = opts.processorOptions?.ingressAccessBuffer ?? null;
@@ -1044,29 +1063,22 @@ export function makeWorkletNamespaceFromMeta(meta: WorkletMeta): WorkletNamespac
       const midiWasmDataView = midiRingsMeta.length > 0 ? new DataView(memory.buffer) : null;
       const midiRingsWasmHeaderViews: Int32Array[] = [];
       const midiRingsSabViews: Uint8Array[] = [];
-      const midiRingsWasmSlotViews: Uint8Array[] = [];
-      const midiRingsSabSlotViews: Uint8Array[] = [];
       const midiRingsSabHeaderViews: Int32Array[] = [];
       const sysexContentWasmViews: Array<Uint8Array | null> = [];
       const sysexContentSabViews: Array<Uint8Array | null> = [];
       const lastSentMidiHeads = midiRingsMeta.map(() => 0);
       const lastSentMidiOverflows = midiRingsMeta.map(() => 0);
+      const lastSentMidiTails = midiRingsMeta.map(() => 0);
       const midiInQueues: Array<Array<MidiQueueItem>> = midiRingsMeta.map(() => []);
       const lastSentMidiInOverflows = midiRingsMeta.map(() => 0);
       for (let i = 0; i < midiRingsMeta.length; i++) {
         const ring = midiRingsMeta[i]!;
         const ringTotalBytes = 12 + ring.capacity * MIDI_SLOT_BYTES;
         midiRingsWasmViews.push(new Uint8Array(memory.buffer, ring.wasmRingBase, ringTotalBytes));
-        midiRingsWasmSlotViews.push(
-          new Uint8Array(memory.buffer, ring.wasmRingBase + 12, ringTotalBytes - 12),
-        );
         midiRingsWasmHeaderViews.push(new Int32Array(memory.buffer, ring.wasmRingBase, 3));
         if (midiRingsBuffer !== null) {
           midiRingsSabViews.push(
             new Uint8Array(midiRingsBuffer, midiRingSabOffsets[i]!, ringTotalBytes),
-          );
-          midiRingsSabSlotViews.push(
-            new Uint8Array(midiRingsBuffer, midiRingSabOffsets[i]! + 12, ringTotalBytes - 12),
           );
           midiRingsSabHeaderViews.push(new Int32Array(midiRingsBuffer, midiRingSabOffsets[i]!, 3));
         }
@@ -1086,6 +1098,22 @@ export function makeWorkletNamespaceFromMeta(meta: WorkletMeta): WorkletNamespac
         }
       }
 
+      const midiEgressShared = midiRingsSabViews.map((bytes, i) =>
+        midiRingsMeta[i]!.direction === "in"
+          ? null
+          : bindSabIngress(bytes, sysexContentSabViews[i]!, midiRingsMeta[i]!.capacity, -1, true),
+      );
+      const midiEgressWasm = midiEgressShared.map((shared, i) =>
+        shared === null
+          ? null
+          : bindSabIngress(
+              midiRingsWasmViews[i]!,
+              sysexContentWasmViews[i]!,
+              shared.capacity,
+              -1,
+              true,
+            ),
+      );
       const messageIngressShared = messageRingsSabViews.map((bytes, i) =>
         bindSabIngress(
           bytes,
@@ -1146,15 +1174,14 @@ export function makeWorkletNamespaceFromMeta(meta: WorkletMeta): WorkletNamespac
         eventRings,
         eventRingSabOffsets,
         eventRingsWasmViews,
-        eventRingsSabViews,
-        eventRingsWasmSlotViews,
-        eventRingsSabSlotViews,
+        eventEgressWasm,
+        eventEgressShared,
         eventRingsWasmHeaderViews,
         eventRingsSabHeaderViews,
         eventContentWasmViews,
-        eventContentSabViews,
         lastSentEventHeads,
         lastSentEventOverflows,
+        lastSentEventTails,
         egressPool,
         egressMessage,
         egressTransfer,
@@ -1170,13 +1197,13 @@ export function makeWorkletNamespaceFromMeta(meta: WorkletMeta): WorkletNamespac
         midiRingsWasmViews,
         midiWasmDataView,
         midiRingsWasmHeaderViews,
-        midiRingsWasmSlotViews,
-        midiRingsSabSlotViews,
+        midiEgressWasm,
+        midiEgressShared,
         midiRingsSabHeaderViews,
         sysexContentWasmViews,
-        sysexContentSabViews,
         lastSentMidiHeads,
         lastSentMidiOverflows,
+        lastSentMidiTails,
         midiInQueues,
         lastSentMidiInOverflows,
         failed: false,

@@ -824,7 +824,7 @@ const eventEmitProc = defineProcessor(() => {
   };
 });
 
-for (const egressAccessBuffer of [undefined, new SharedArrayBuffer(0)]) {
+for (const egressAccessBuffer of [undefined, new SharedArrayBuffer(4)]) {
   test(`SAB out-ring initialization refuses an absent or undersized access buffer (${egressAccessBuffer?.byteLength})`, async () => {
     const { wasm } = await compile(eventEmitProc);
     const self = makeMockSelf();
@@ -842,7 +842,8 @@ for (const egressAccessBuffer of [undefined, new SharedArrayBuffer(0)]) {
     });
     expect(self.messages).toContainEqual({
       kind: "init-error",
-      message: "unworklet: SAB out-rings require an egress access word for each ring",
+      message:
+        "unworklet: SAB out-rings require an egress access and subscription word for each ring",
     });
   });
 }
@@ -857,7 +858,7 @@ test("event ring copy (sab mode): WASM emit reflected into SAB header + slots vi
     processorOptions: {
       wasm,
       eventRingsBuffer,
-      egressAccessBuffer: new SharedArrayBuffer(4),
+      egressAccessBuffer: new Int32Array([0, 1]).buffer,
       eventRings: eventEmitProc.worklet.eventRings,
       eventRingSabOffsets: [0],
       transport: "sab",
@@ -883,13 +884,77 @@ test("event ring copy (sab mode): WASM emit reflected into SAB header + slots vi
   expect(slotsView.getFloat32(15 * 8 + 4, true)).toBe(0.5); // level
 });
 
+test("event ring copy (sab mode): only slots written since the last publish, and their content, are copied", async () => {
+  // Emits a typed payload on quanta 1 and 3 only, into slots / content chunks 0 and 1.
+  const proc = defineProcessor(() => {
+    const out = audioOutput({ channels: 1, name: "main" });
+    const blocks = stateDecl.named("blocks").i32(0);
+    const data = stateDecl.buffer.f32({ size: 2 });
+    const frame = event<{ data: Float32Array }>({
+      to: "main",
+      name: "frame",
+      capacity: CAPACITY_16,
+      payloadCapacity: 8,
+    });
+    return {
+      process: () => {
+        blocks.write(blocks.read().add(1));
+        data.write(0, f32(blocks.read()));
+        frame.emitIf(blocks.read().eq(1).or(blocks.read().eq(3)), {
+          atSample: 0,
+          data,
+          length: 2,
+        });
+        out.ch(0).at(0).write(0);
+      },
+    };
+  });
+  const { wasm } = await compile(proc);
+  const self = makeMockSelf();
+  const ring = proc.worklet.eventRings[0]!;
+  const eventRingsBuffer = new SharedArrayBuffer(12 + ring.capacity * ring.slotSize);
+  const eventContentBuffer = new SharedArrayBuffer(ring.payloadContent!.capacity);
+  proc.worklet.initialize(self, {
+    processorOptions: {
+      wasm,
+      transport: "sab",
+      ingressAccessBuffer: new SharedArrayBuffer(8),
+      egressAccessBuffer: new Int32Array([0, 1]).buffer,
+      eventRings: proc.worklet.eventRings,
+      eventRingsBuffer,
+      eventRingSabOffsets: [0],
+      eventContentBuffer,
+      eventContentSabOffsets: [0],
+    },
+  });
+  const slots = new Uint8Array(eventRingsBuffer, 12);
+  const content = new Float32Array(eventContentBuffer);
+  const run = () =>
+    proc.worklet.process(self, [], [[new Float32Array(DEFAULT_RENDER_QUANTUM_SIZE)]], {});
+  const marked = (): number[] => Array.from(content.fill(-1));
+  run();
+  expect(Array.from(content.subarray(0, 4))).toEqual([1, 0, 0, 0]);
+  // Main-side marks: a publish that rewrote retained or unused regions would erase them.
+  const untouched = marked();
+  slots.fill(0xee);
+  run(); // no emit
+  expect(Array.from(content)).toEqual(untouched);
+  expect(slots.every((b) => b === 0xee)).toBe(true);
+  run(); // emit into slot 1 / chunk 1
+  expect(Array.from(content)).toEqual([-1, -1, 3, 0, ...untouched.slice(4)]);
+  expect(slots.subarray(0, ring.slotSize).every((b) => b === 0xee)).toBe(true);
+  expect(slots.subarray(2 * ring.slotSize).every((b) => b === 0xee)).toBe(true);
+  expect(Array.from(new Int32Array(eventRingsBuffer, 0, 3))).toEqual([2, 0, 0]);
+});
+
 for (const mode of ["sab", "postMessage", "shutdown"] as const) {
   test(`control publication is nonblocking and does not advance event DSP (${mode})`, async () => {
     const { wasm } = await compile(eventEmitProc);
     const self = makeMockSelf();
     const ring = eventEmitProc.worklet.eventRings[0]!;
     const eventRingsBuffer = new SharedArrayBuffer(12 + ring.capacity * ring.slotSize);
-    const access = new Int32Array(new SharedArrayBuffer(4));
+    const access = new Int32Array(new SharedArrayBuffer(8));
+    access[1] = 1; // main subscribed
     eventEmitProc.worklet.initialize(self, {
       processorOptions: {
         wasm,
