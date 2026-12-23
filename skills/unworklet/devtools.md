@@ -114,10 +114,16 @@ List preserves exact decimal integers; Bar chart and Waveform are labeled
 approximate because their numeric projections can round values beyond 2^53.
 Large buffers remain stride-downsampled, including their exact List elements.
 
-Mouse leave/up releases only mouse-held notes. When the mouse and PC keyboard
-hold the same note, it stays on until both inputs release it. Changing octaves
-releases mouse ownership of keys removed from the piano; PC-held notes continue
-until their physical key is released.
+Mouse leave/up releases only mouse-held notes. When the mouse and PC keyboard,
+or two PC keys in different octaves, hold the same note, it stays on until every
+input holding it releases it. Changing octaves releases mouse ownership of keys
+removed from the piano; PC-held notes continue until their physical key is
+released. When the panel's window loses focus or the page is hidden, held keys
+are released, because their keyup would go elsewhere.
+The Pitch bend slider sends the same unsigned 14-bit `value` processors
+receive: 0 is full down, 8192 is the centre, 16383 is full up. It springs back
+to 8192 on release.
+[cite: packages/unplugin/devtools-ui/src/views/MidiView.vue :: `const PITCH_BEND_CENTER = 8192;`]
 MIDI keys are released on their original target port and channel when routing
 changes or the MIDI view closes. Panic releases held keys and sends All Notes
 Off on every channel of the selected input.
