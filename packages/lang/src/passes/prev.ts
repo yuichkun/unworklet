@@ -25,13 +25,22 @@ const f = ts.factory;
 const method = (obj: ts.Expression, name: string, args: ts.Expression[]): ts.Expression =>
   f.createCallExpression(f.createPropertyAccessExpression(obj, name), undefined, args);
 
-function isDefineSubgraph(node: ts.Node): node is ts.CallExpression {
+/** A call to core's `defineSubgraph`, however it is reached (the ambient global,
+ * an aliased import, or a namespace import). */
+function isDefineSubgraph(checker: ts.TypeChecker, node: ts.Node): boolean {
+  if (!ts.isCallExpression(node)) return false;
+  const decl = checker.getResolvedSignature(node)?.declaration;
   return (
-    ts.isCallExpression(node) &&
-    ts.isIdentifier(node.expression) &&
-    node.expression.text === "defineSubgraph"
+    decl !== undefined && ts.isFunctionDeclaration(decl) && decl.name?.text === "defineSubgraph"
   );
 }
+
+type Factory = ts.ArrowFunction | ts.FunctionExpression;
+type Method =
+  | ts.ArrowFunction
+  | ts.FunctionExpression
+  | ts.MethodDeclaration
+  | ts.FunctionDeclaration;
 
 function usesPrev(node: ts.Node): boolean {
   let found = false;
@@ -58,8 +67,8 @@ function nodeScalar(checker: ts.TypeChecker, type: ts.Type): string | undefined 
 }
 
 /** The method's representative return expression (first `return`, or the concise body). */
-function returnExpression(m: ts.ArrowFunction): ts.Expression | undefined {
-  if (!ts.isBlock(m.body)) return m.body;
+function returnExpression(m: Method): ts.Expression | undefined {
+  if (!ts.isBlock(m.body!)) return m.body;
   let found: ts.Expression | undefined;
   const v = (n: ts.Node): void => {
     if (found !== undefined || ts.isFunctionLike(n)) return; // a nested closure's return is not this method's
@@ -69,7 +78,7 @@ function returnExpression(m: ts.ArrowFunction): ts.Expression | undefined {
     }
     ts.forEachChild(n, v);
   };
-  ts.forEachChild(m.body, v);
+  ts.forEachChild(m.body!, v);
   return found;
 }
 
@@ -113,7 +122,7 @@ function exprScalar(checker: ts.TypeChecker, e: ts.Expression): string | undefin
  *   3. the first `Node<T>` parameter (RFC O4 — correct when param type == return type),
  *   4. `f32`.
  */
-function slotScalar(checker: ts.TypeChecker, m: ts.ArrowFunction): string {
+function slotScalar(checker: ts.TypeChecker, m: Method): string {
   if (m.type !== undefined) {
     const scalar = nodeScalar(checker, checker.getTypeFromTypeNode(m.type));
     if (scalar !== undefined) return scalar;
@@ -166,24 +175,75 @@ function unwrapParens(e: ts.Expression): ts.Expression {
   return cur;
 }
 
-/** The methods object returned by the factory arrow, plus any pre-return decls. */
-function returnedObject(
-  arrow: ts.ArrowFunction,
-): { obj: ts.ObjectLiteralExpression; pre: ts.Statement[] } | undefined {
-  const b = arrow.body;
-  if (ts.isBlock(b)) {
-    const ret = b.statements.find(ts.isReturnStatement);
-    if (ret?.expression !== undefined) {
-      const inner = unwrapParens(ret.expression);
-      if (ts.isObjectLiteralExpression(inner)) {
-        return { obj: inner, pre: b.statements.filter((s) => !ts.isReturnStatement(s)) };
-      }
-    }
+/**
+ * The subgraph's methods that use `$prev`, with the factory they belong to. A
+ * method is any function the factory returns in its methods object: an arrow,
+ * function expression or method shorthand written in place, or a factory-level
+ * `const` arrow / function declaration referenced by name (`{ tick }`,
+ * `{ run: tick }`). The object is the factory's top-level `return`, written in
+ * place or through a factory-level `const`. A function declared outside the
+ * factory has no slot scope to own, so it is not a method here.
+ */
+function prevMethods(
+  checker: ts.TypeChecker,
+  call: ts.CallExpression,
+): { factory: Factory; methods: Method[] } | undefined {
+  const factory = call.arguments[0];
+  if (
+    factory === undefined ||
+    !(ts.isArrowFunction(factory) || ts.isFunctionExpression(factory)) ||
+    !isDefineSubgraph(checker, call)
+  ) {
     return undefined;
   }
-  const inner = unwrapParens(b);
-  if (ts.isObjectLiteralExpression(inner)) return { obj: inner, pre: [] };
-  return undefined;
+  const body = factory.body;
+  const top = ts.isBlock(body) ? body.statements : undefined;
+  const local = (symbol: ts.Symbol | undefined): ts.Node | undefined => {
+    // An overloaded function's implementation is the declaration with a body.
+    const decl = symbol?.declarations?.find((d) => !ts.isFunctionDeclaration(d) || d.body);
+    if (decl === undefined || top === undefined) return undefined;
+    if (ts.isFunctionDeclaration(decl)) return top.includes(decl) ? decl : undefined;
+    if (
+      ts.isVariableDeclaration(decl) &&
+      ts.isVariableStatement(decl.parent.parent) &&
+      top.includes(decl.parent.parent) &&
+      decl.parent.flags & ts.NodeFlags.Const &&
+      decl.initializer !== undefined
+    ) {
+      return unwrapParens(decl.initializer);
+    }
+    return undefined;
+  };
+  const resolve = (e: ts.Expression): ts.Node | undefined => {
+    const inner = unwrapParens(e);
+    return ts.isIdentifier(inner) ? local(checker.getSymbolAtLocation(inner)) : inner;
+  };
+  const ret = ts.isBlock(body) ? body.statements.find(ts.isReturnStatement)?.expression : body;
+  const obj = ret === undefined ? undefined : resolve(ret);
+  if (obj === undefined || !ts.isObjectLiteralExpression(obj)) return undefined;
+
+  const methods: Method[] = [];
+  for (const p of obj.properties) {
+    const fn = ts.isMethodDeclaration(p)
+      ? p
+      : ts.isPropertyAssignment(p)
+        ? resolve(p.initializer)
+        : ts.isShorthandPropertyAssignment(p)
+          ? local(checker.getShorthandAssignmentValueSymbol(p))
+          : undefined;
+    if (
+      fn !== undefined &&
+      (ts.isArrowFunction(fn) ||
+        ts.isFunctionExpression(fn) ||
+        ts.isMethodDeclaration(fn) ||
+        ts.isFunctionDeclaration(fn)) &&
+      usesPrev(fn.body!) &&
+      !methods.includes(fn)
+    ) {
+      methods.push(fn);
+    }
+  }
+  return methods.length > 0 ? { factory, methods } : undefined;
 }
 
 /**
@@ -193,13 +253,14 @@ function returnedObject(
  * to the method's slot after any nested subgraph has already been lowered.
  */
 function markOwnedPrev(
+  checker: ts.TypeChecker,
   body: ts.Node,
   scalar: string,
   sourceFile: ts.SourceFile,
   out: Map<number, string>,
 ): void {
   const v = (n: ts.Node): void => {
-    if (isDefineSubgraph(n)) return; // a nested subgraph's `$prev` is the inner method's
+    if (isDefineSubgraph(checker, n)) return; // a nested subgraph's `$prev` is the inner method's
     if (ts.isIdentifier(n) && n.text === "$prev") {
       out.set(n.getStart(sourceFile), scalar);
       return;
@@ -211,8 +272,8 @@ function markOwnedPrev(
 
 /**
  * Map each `$prev` identifier (keyed by its source start offset) to the slot scalar
- * the lowering would give it — the SAME per-method {@link slotScalar} `tryPrev`
- * injects. The IDE virtual-code generator uses this to type `$prev` as the concrete
+ * the lowering would give it — the SAME per-method {@link slotScalar} the `$prev`
+ * pass injects. The IDE virtual-code generator uses this to type `$prev` as the concrete
  * `Node<scalar>` the build lowers it to, instead of the broad ambient
  * `Node<ScalarType>` that draws bogus editor diagnostics on otherwise-valid feedback.
  */
@@ -222,26 +283,9 @@ export function prevSlotScalars(
 ): Map<number, string> {
   const out = new Map<number, string>();
   const visit = (node: ts.Node): void => {
-    if (isDefineSubgraph(node)) {
-      const arrow = node.arguments[0];
-      if (arrow !== undefined && ts.isArrowFunction(arrow)) {
-        const ret = returnedObject(arrow);
-        if (ret !== undefined) {
-          for (const p of ret.obj.properties) {
-            if (
-              ts.isPropertyAssignment(p) &&
-              ts.isArrowFunction(p.initializer) &&
-              usesPrev(p.initializer)
-            ) {
-              markOwnedPrev(
-                p.initializer.body,
-                slotScalar(checker, p.initializer),
-                sourceFile,
-                out,
-              );
-            }
-          }
-        }
+    if (ts.isCallExpression(node)) {
+      for (const m of prevMethods(checker, node)?.methods ?? []) {
+        markOwnedPrev(checker, m.body!, slotScalar(checker, m), sourceFile, out);
       }
     }
     ts.forEachChild(node, visit);
@@ -250,38 +294,23 @@ export function prevSlotScalars(
   return out;
 }
 
-export function tryPrev(
+/**
+ * The `$prev` handler for one sugar transform. A `defineSubgraph` call registers
+ * each method that uses `$prev` with a fresh slot, then visits its factory body
+ * through the shared visitor; the handler rewrites a registered method when the
+ * visitor reaches it, wherever in the factory it is written.
+ */
+export function prevPass(
   checker: ts.TypeChecker,
-  node: ts.Node,
-  visit: ts.Visitor,
   context: ts.TransformationContext,
-): ts.Node | undefined {
-  if (!isDefineSubgraph(node)) return undefined;
-  const arrow = node.arguments[0];
-  if (arrow === undefined || !ts.isArrowFunction(arrow)) return undefined;
-  const ret = returnedObject(arrow);
-  if (ret === undefined) return undefined;
-  if (!ret.obj.properties.some((p) => ts.isPropertyAssignment(p) && usesPrev(p.initializer))) {
-    return undefined;
-  }
-
+): (node: ts.Node, visit: ts.Visitor) => ts.Node | undefined {
+  const slotOf = new Map<ts.Node, ts.Identifier>();
   let counter = 0;
-  const slots: ts.Statement[] = [];
-  const props = ret.obj.properties.map((p): ts.ObjectLiteralElementLike => {
-    if (
-      !ts.isPropertyAssignment(p) ||
-      !ts.isArrowFunction(p.initializer) ||
-      !usesPrev(p.initializer)
-    ) {
-      return ts.visitNode(p, visit) as ts.ObjectLiteralElementLike;
-    }
-    const fn = p.initializer;
-    const slot = f.createUniqueName(`__prev_${counter++}`, ts.GeneratedIdentifierFlags.Optimistic);
-    slots.push(slotDecl(slot, slotScalar(checker, fn)));
 
+  const rewriteMethod = (fn: Method, slot: ts.Identifier, visit: ts.Visitor): ts.Node => {
     // Lower the body's operator / index / bare-state sugar (treating `$prev` as a
     // Node), then replace `$prev` with the slot read.
-    const loweredBody = ts.visitNode(fn.body, visit) as ts.ConciseBody;
+    const loweredBody = ts.visitNode(fn.body!, visit) as ts.ConciseBody;
     const replaced = replacePrev(loweredBody, slot, context) as ts.ConciseBody;
     const r = f.createUniqueName("__r", ts.GeneratedIdentifierFlags.Optimistic);
     // Each returned value is stored into the slot before it is returned:
@@ -311,31 +340,103 @@ export function tryPrev(
     const block = ts.isBlock(replaced)
       ? (ts.visitNode(replaced, wrapReturns) as ts.Block)
       : f.createBlock(storeReturn(replaced as ts.Expression), true);
-    const newFn = f.createArrowFunction(
+    if (ts.isArrowFunction(fn)) {
+      return f.updateArrowFunction(
+        fn,
+        fn.modifiers,
+        fn.typeParameters,
+        fn.parameters,
+        fn.type,
+        fn.equalsGreaterThanToken,
+        block,
+      );
+    }
+    if (ts.isFunctionExpression(fn)) {
+      return f.updateFunctionExpression(
+        fn,
+        fn.modifiers,
+        fn.asteriskToken,
+        fn.name,
+        fn.typeParameters,
+        fn.parameters,
+        fn.type,
+        block,
+      );
+    }
+    if (ts.isMethodDeclaration(fn)) {
+      return f.updateMethodDeclaration(
+        fn,
+        fn.modifiers,
+        fn.asteriskToken,
+        fn.name,
+        fn.questionToken,
+        fn.typeParameters,
+        fn.parameters,
+        fn.type,
+        block,
+      );
+    }
+    return f.updateFunctionDeclaration(
+      fn,
       fn.modifiers,
+      fn.asteriskToken,
+      fn.name,
       fn.typeParameters,
       fn.parameters,
       fn.type,
-      fn.equalsGreaterThanToken,
       block,
     );
-    return f.createPropertyAssignment(p.name, newFn);
-  });
+  };
 
-  const newObj = f.createObjectLiteralExpression(props, true);
-  // The factory's pre-return decls (`const g = coef * 2`) carry their own sugar.
-  const newPre = ret.pre.map((s) => ts.visitNode(s, visit) as ts.Statement);
-  const newArrowBody = f.createBlock([...newPre, ...slots, f.createReturnStatement(newObj)], true);
-  const newArrow = f.createArrowFunction(
-    arrow.modifiers,
-    arrow.typeParameters,
-    arrow.parameters,
-    arrow.type,
-    arrow.equalsGreaterThanToken,
-    newArrowBody,
-  );
-  return f.createCallExpression(node.expression, node.typeArguments, [
-    newArrow,
-    ...node.arguments.slice(1),
-  ]);
+  return (node, visit) => {
+    const registered = slotOf.get(node);
+    if (registered !== undefined) return rewriteMethod(node as Method, registered, visit);
+    if (!ts.isCallExpression(node)) return undefined;
+    const found = prevMethods(checker, node);
+    if (found === undefined) return undefined;
+    const { factory } = found;
+
+    const slots = found.methods.map((m) => {
+      const slot = f.createUniqueName(
+        `__prev_${counter++}`,
+        ts.GeneratedIdentifierFlags.Optimistic,
+      );
+      slotOf.set(m, slot);
+      return slotDecl(slot, slotScalar(checker, m));
+    });
+    // The slots join the factory's declaration scope just before its return.
+    const body = factory.body;
+    const ret = ts.isBlock(body) ? body.statements.find(ts.isReturnStatement) : undefined;
+    const statements = ts.isBlock(body)
+      ? body.statements.flatMap((s) => {
+          const visited = ts.visitNode(s, visit) as ts.Statement;
+          return s === ret ? [...slots, visited] : [visited];
+        })
+      : [...slots, f.createReturnStatement(ts.visitNode(body, visit) as ts.Expression)];
+    const newBody = f.createBlock(statements, true);
+    const newFactory = ts.isArrowFunction(factory)
+      ? f.updateArrowFunction(
+          factory,
+          factory.modifiers,
+          factory.typeParameters,
+          factory.parameters,
+          factory.type,
+          factory.equalsGreaterThanToken,
+          newBody,
+        )
+      : f.updateFunctionExpression(
+          factory,
+          factory.modifiers,
+          factory.asteriskToken,
+          factory.name,
+          factory.typeParameters,
+          factory.parameters,
+          factory.type,
+          newBody,
+        );
+    return f.updateCallExpression(node, node.expression, node.typeArguments, [
+      newFactory,
+      ...node.arguments.slice(1),
+    ]);
+  };
 }

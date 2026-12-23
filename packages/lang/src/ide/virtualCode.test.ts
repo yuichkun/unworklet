@@ -289,6 +289,19 @@ process(() => { forSample((i) => { out.ch(0)[i] = s.run(input.ch(0)[i]); }); });
   expect(c).toContain("defineSubgraph");
 });
 
+test.each([
+  [`step(x: Node<"i32">) { return x + $prev; },`, ""],
+  [`step: function (x: Node<"i32">) { return x + $prev; },`, ""],
+  [`step,`, `const step = (x: Node<"i32">) => x + $prev;`],
+])("$prev is typed in every method form the build lowers: %s", (member, local) => {
+  const c = code(`import { defineSubgraph as define } from "@unworklet/core";
+const out = audioOutput({ channels: 1, name: "main" });
+const sg = define(() => { ${local} return { ${member} }; });
+const s = instantiate(sg, { name: "s" });
+process(() => { forSample((i) => { out.ch(0)[i] = f32(s.step(i32(1))); }); });`);
+  expect(c).toContain('($prev as Node<"i32">)');
+});
+
 // ───────────────────────── guarded emit (if-sugar shape 3) ──────────────────
 
 test("a guarded emit rewrites `.emit(` to `.emitIf(true, ` (payload kept, desugared)", () => {
