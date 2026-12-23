@@ -46,16 +46,10 @@ const config = {
   logLevel: "silent",
   resolve: { alias: { "@constants": path.join(root, "constants.mjs") } },
 };
-const specifiers = {
-  "/tone.processor.mjs?worklet": path.join(root, "tone.processor.mjs"),
-  "dsp-lib/tone.processor.mjs?worklet": path.join(root, "node_modules/dsp-lib/tone.processor.mjs"),
-  "../tone.processor?worklet": path.join(root, "tone.processor.mjs"),
-};
-const results = [];
-for (const [specifier, file] of Object.entries(specifiers)) {
-  await writeFile(path.join(root, "src/main.mjs"), \`export { default } from \${JSON.stringify(specifier)};\\n\`);
+const buildWasm = async (overrides) => {
   const output = await build({
     ...config,
+    ...overrides,
     plugins: [unworklet()],
     build: {
       write: false,
@@ -64,8 +58,17 @@ for (const [specifier, file] of Object.entries(specifiers)) {
       rollupOptions: { external: ["@unworklet/core"] },
     },
   });
-  const wasm = (Array.isArray(output) ? output : [output]).flatMap(r => r.output).find(o => o.fileName.endsWith(".wasm"));
-  assert.deepEqual(Buffer.from(wasm.source), expected, specifier + " must build the parent-mode processor");
+  return (Array.isArray(output) ? output : [output]).flatMap(r => r.output).find(o => o.fileName.endsWith(".wasm")).source;
+};
+const specifiers = {
+  "/tone.processor.mjs?worklet": path.join(root, "tone.processor.mjs"),
+  "dsp-lib/tone.processor.mjs?worklet": path.join(root, "node_modules/dsp-lib/tone.processor.mjs"),
+  "../tone.processor?worklet": path.join(root, "tone.processor.mjs"),
+};
+const results = [];
+for (const [specifier, file] of Object.entries(specifiers)) {
+  await writeFile(path.join(root, "src/main.mjs"), \`export { default } from \${JSON.stringify(specifier)};\\n\`);
+  assert.deepEqual(Buffer.from(await buildWasm({})), expected, specifier + " must build the parent-mode processor");
 
   const server = await createServer({ ...config, plugins: [unworklet()], server: { middlewareMode: true, hmr: false, ws: false } });
   try {
@@ -76,6 +79,14 @@ for (const [specifier, file] of Object.entries(specifiers)) {
   }
   results.push(specifier);
 }
+
+// \`.env\` reaches the WASM exactly when the parent build loads it.
+await writeFile(path.join(root, ".env"), "VITE_LEVEL=0.75\\n");
+await writeFile(path.join(root, "tone.processor.mjs"), processor.replace('import.meta.env.MODE === "audit"', "import.meta.env.VITE_LEVEL"));
+await writeFile(path.join(root, "src/main.mjs"), 'export { default } from "/tone.processor.mjs?worklet";\\n');
+const envWasm = async (envFile) => Buffer.from(await buildWasm({ envFile }));
+assert.deepEqual(await envWasm(undefined), expected, "the parent's .env must reach the processor");
+assert.notDeepEqual(await envWasm(false), expected, "envFile: false must reach the processor");
 console.log(JSON.stringify(results));
 `,
     );
