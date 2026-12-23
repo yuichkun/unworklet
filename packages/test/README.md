@@ -25,7 +25,7 @@ test("lowpass attenuates 10 kHz", async () => {
     inputs: { main: [sine({ freqHz: 10000, durationSamples: 24000, sampleRate: 48000 })] },
   });
   expectNoNaN(result);
-  expectStable(result); // finite, no runaway DC / clipping
+  expectStable(result); // finite, nothing scrubbed (no runaway); level-agnostic
   expectGainAtFreq(result, 10000, -24, 3); // ~-24 dB ± 3 at 10 kHz
 });
 ```

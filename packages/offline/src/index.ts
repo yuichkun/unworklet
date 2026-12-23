@@ -68,8 +68,9 @@ export type OfflineEmittedEvent = {
 };
 
 export type RenderOfflineConfig = {
+  /** Render sample rate; must be finite and > 0. */
   sampleRate: number;
-  /** Render duration in seconds; rounded up to a whole number of render quanta. */
+  /** Render duration in seconds (finite, ≥ 0); rounded up to a whole number of render quanta. */
   duration: number;
   /**
    * Samples per `process()` call, as an `AudioContext` created with a
@@ -224,6 +225,18 @@ export async function renderOffline<C>(
   processor: CompiledProcessor<C>,
   config: RenderOfflineConfig,
 ): Promise<RenderOfflineResult> {
+  // A NaN or missing value would floor the block count to zero, and an empty
+  // render passes every level matcher.
+  if (!(Number.isFinite(config.sampleRate) && config.sampleRate > 0)) {
+    throw new TypeError(
+      `unworklet: renderOffline sampleRate must be a finite number > 0, got ${config.sampleRate}`,
+    );
+  }
+  if (!(Number.isFinite(config.duration) && config.duration >= 0)) {
+    throw new TypeError(
+      `unworklet: renderOffline duration must be a finite number ≥ 0 (seconds), got ${config.duration}`,
+    );
+  }
   const quantum = config.renderQuantumSize ?? DEFAULT_RENDER_QUANTUM_SIZE;
   const result = await compileMemo(processor, config.sampleRate, quantum);
   const instance = await result.driver.instantiate();

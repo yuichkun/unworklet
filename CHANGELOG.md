@@ -11,6 +11,22 @@ This project is pre-1.0: the minor is the breaking-change axis, matching npm's
 
 ### Breaking
 
+- **`renderOffline` rejects a `sampleRate` that is not a finite number above 0
+  and a `duration` that is not a finite number of at least 0** with a
+  `TypeError`. A `NaN` or missing value, or `sampleRate: 0`, rendered zero
+  samples without an error, so every level matcher passed on audio that was
+  never rendered. Pass the intended numbers; `duration: 0` still renders zero
+  quanta.
+
+- **`expectStable` / `toBeStable()` (and `expectMaster` / `toBeMasterReady()`,
+  which include it) fail when `result.diagnostics.scrubbedSamples` is above 0.**
+  The render replaces NaN / ±Infinity output with 0, so checking the returned
+  samples alone could never fail on a `renderOffline` result: a runaway
+  feedback loop passed. A test that relied on this has a processor producing
+  non-finite values; fix the DSP, or assert `expectNoNaN` alone if the scrub is
+  intended. Neither matcher checks level: use `expectPeakUnder` /
+  `expectDcOffsetUnder` for clipping and DC.
+
 - **Graph capture rejects a value of the wrong type at a write, index or
   offset.** A state or buffer write takes the slot's type, an audio output
   sample and a `readInterpolated` position take `f32`, a buffer index, a sample

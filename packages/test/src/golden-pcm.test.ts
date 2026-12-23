@@ -84,3 +84,42 @@ test("compressed golden reports unsupported sample format", () => {
     /unsupported WAV bit depth/,
   );
 });
+
+test.each([
+  ["IEEE float (ffmpeg pcm_f32le)", 3],
+  ["integer PCM", 1],
+] as const)("EXTENSIBLE 32-bit %s golden uses normalized sample amplitudes", (_, subFormat) => {
+  // Mono WAVE_FORMAT_EXTENSIBLE; the first SubFormat GUID word is the format tag.
+  const samples = [0, 0.25, -0.5, 0.75];
+  const wav = Buffer.alloc(68 + samples.length * 4);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(40, 16);
+  wav.writeUInt16LE(0xfffe, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(48000, 24);
+  wav.writeUInt32LE(48000 * 4, 28);
+  wav.writeUInt16LE(4, 32);
+  wav.writeUInt16LE(32, 34);
+  wav.writeUInt16LE(22, 36);
+  wav.writeUInt16LE(32, 38);
+  wav.writeUInt32LE(4, 40);
+  Buffer.from("0000000000001000800000aa00389b71", "hex").copy(wav, 44);
+  wav.writeUInt32LE(subFormat, 44);
+  wav.write("data", 60);
+  wav.writeUInt32LE(samples.length * 4, 64);
+  samples.forEach((sample, i) => {
+    if (subFormat === 3) wav.writeFloatLE(sample, 68 + i * 4);
+    else wav.writeInt32LE(sample * 2 ** 31, 68 + i * 4);
+  });
+  const path = join(mkdtempSync(join(tmpdir(), "unworklet-extensible-")), "reference.wav");
+  writeFileSync(path, wav);
+  expectAudioMatchesGolden(monoResult(Float32Array.from(samples)), path);
+  expect(monoResult(Float32Array.from(samples))).toMatchAudioFile(path);
+  expect(() =>
+    expectAudioMatchesGolden(monoResult(Float32Array.of(0, 0.3, -0.5, 0.75)), path, {
+      tolerance: 0.01,
+    }),
+  ).toThrow(/diff/);
+});

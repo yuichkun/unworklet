@@ -90,8 +90,8 @@ any working directory once both packages are installed.
 
 | field                | meaning                                                                           |
 | -------------------- | --------------------------------------------------------------------------------- |
-| `sampleRate`         | render sample rate                                                                |
-| `duration`           | seconds; rounded up to a whole number of render quanta                            |
+| `sampleRate`         | render sample rate; finite and > 0                                                |
+| `duration`           | seconds, finite and ≥ 0; rounded up to a whole number of render quanta            |
 | `renderQuantumSize?` | samples per `process()` call (default 128), as a `renderSizeHint` context renders |
 | `inputs?`            | `{ [audioInputName]: Float32Array[] }` per-channel input                          |
 | `params?`            | `{ [paramName]: number[] }` automation (1 value = constant)                       |
@@ -116,7 +116,8 @@ quantum than the declaration's `capacity`, is counted in
 - `encodeWav(channels, sampleRate, opts?)` / `decodeWav(bytes)` — 8/16/24/32-bit
   integer and 32f/64 float PCM WAV (`opts.bitDepth`, default `"32f"`). An integer
   depth stores `sample × 2^(bits − 1)`, rounded and clamped (8-bit is unsigned
-  around 128); `decodeWav` returns integer PCM as those stored integers.
+  around 128); `decodeWav` returns integer PCM as those stored integers and float
+  PCM (including `WAVE_FORMAT_EXTENSIBLE` IEEE float) as its values.
 
 ## Related packages
 

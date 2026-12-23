@@ -4,11 +4,12 @@
  * Each export gets a happy-path test followed by a fail-path test.
  */
 
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { encodeWav } from "@unworklet/offline";
+import { audioOutput, defineProcessor, forSample, state } from "@unworklet/core";
+import { encodeWav, renderOffline } from "@unworklet/offline";
 import type { RenderResultLike } from "./index.ts";
 import { expect, test } from "vite-plus/test";
 
@@ -61,6 +62,9 @@ const monoResult = (channel: Float32Array, portName = "main"): RenderResultLike 
   state: new Uint8Array(0),
   sampleRate: 48000,
 });
+
+const scrubbedDiagnostics = (scrubbedSamples: number) =>
+  ({ scrubbedSamples }) as NonNullable<RenderResultLike["diagnostics"]>;
 
 const stereoResult = (left: Float32Array, right: Float32Array): RenderResultLike => ({
   outputs: { main: [left, right] },
@@ -473,6 +477,38 @@ test("`expectAudioMatchesSnapshot`: entirely unsafe snapshotName sanitizes to em
   );
 });
 
+test("expectAudioMatchesSnapshot auto-infer keeps long multibyte test names within 255 filename bytes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "unworklet-snapshot-long-name-"));
+  const state = {
+    testPath: join(dir, "lowpass.test.ts"),
+    snapshotState: { _updateSnapshot: "new" },
+    _unworkletCounters: new Map<string, number>(),
+  };
+  const describe =
+    "ローパスフィルタ（双二次）のカットオフ周波数とレゾナンスを変えたときの周波数特性";
+  const names = [
+    `${describe} > 10 kHz のサイン波を入力すると約 -24 dB に減衰し、1 秒間の描画で NaN もクリップも起きないこと`,
+    `${describe} > 10 kHz のサイン波を入力すると約 -24 dB に減衰し、1 秒間の描画で NaN もクリップも起きないことを確認する`,
+  ];
+  for (const currentTestName of names) {
+    await expectAudioMatchesSnapshotWithState(
+      monoResult(filled(8, 0)),
+      {},
+      {
+        ...state,
+        currentTestName,
+      },
+    );
+  }
+  const written = readdirSync(join(dir, "__snapshots__"));
+  // Names sharing a truncated prefix stay distinct through the full-name hash.
+  expect(written).toHaveLength(2);
+  for (const file of written) {
+    expect(Buffer.byteLength(file)).toBeLessThanOrEqual(255);
+    expect(file).toMatch(/^lowpass\.test__ローパスフィルタ.*_[0-9a-f]{8}__1\.wav$/);
+  }
+});
+
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━ matcher stubs (= 12 remaining) ━━━━━━━━━━━━━━━━━━━━━
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━ expectStable ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -493,6 +529,35 @@ test("`expectStable`: Infinity throws (= divergence detected)", () => {
   expect(() => expectStable(monoResult(ch))).toThrow(/Infinity/);
 });
 
+test("`expectStable`: scrubbed non-finite output throws (= divergence the render replaced with 0)", () => {
+  const scrubbed = {
+    ...monoResult(filled(8, 0)),
+    diagnostics: scrubbedDiagnostics(3),
+  };
+  expect(() => expectStable(scrubbed)).toThrow(
+    /expectStable: 3 output samples were non-finite \(NaN \/ ±Infinity\) and scrubbed to 0/,
+  );
+  const healthy = { ...scrubbed, diagnostics: scrubbedDiagnostics(0) };
+  expect(() => expectStable(healthy)).not.toThrow();
+});
+
+test("`expectStable`: a runaway feedback render fails even though its output reads finite", async () => {
+  const runaway = defineProcessor(() => {
+    const out = audioOutput({ channels: 1, name: "main" });
+    const y = state.f32(0);
+    return {
+      process: () =>
+        forSample((i) => {
+          y.write(y.read().mul(2).add(1));
+          out.ch(0).at(i).write(y.read());
+        }),
+    };
+  });
+  const r = await renderOffline(runaway, { sampleRate: 48000, duration: 1024 / 48000 });
+  expect(() => expectNoNaN(r)).not.toThrow();
+  expect(() => expectStable(r)).toThrow(/scrubbed to 0/);
+});
+
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━ expectMaster ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 test("`expectMaster`: low level + clean = pass (= default thresholds)", () => {
@@ -505,6 +570,14 @@ test("`expectMaster`: peak >= default -0.1 dBFS = throw", () => {
 
 test("`expectMaster`: RMS >= default -14 dBFS = throw", () => {
   expect(() => expectMaster(monoResult(filled(8, 0.5)))).toThrow(/RMS/);
+});
+
+test("`expectMaster`: scrubbed non-finite output = throw (= includes expectStable)", () => {
+  const scrubbed = {
+    ...monoResult(filled(8, 0.1)),
+    diagnostics: scrubbedDiagnostics(1),
+  };
+  expect(() => expectMaster(scrubbed)).toThrow(/scrubbed to 0/);
 });
 
 test("`expectMaster`: opts.peakDbfs override relaxes threshold", () => {
