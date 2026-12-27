@@ -1,10 +1,9 @@
 /**
- * Behavior of the linear-memory layout stage (= plan Q-C sub-region
+ * Behavior of the linear-memory layout stage (= sub-region
  * boundaries + declaration-order auto-packing within each region).
  *
- * Phase 3 fills only the `ioScratch` region; the other 9 regions are empty
- * (= slots / size 0, base = totalBytes, contiguous). Subsequent phases fill
- * the remaining regions incrementally (subset → superset), so each fixture
+ * An empty region has no slots, size 0 and base = totalBytes (contiguous).
+ * Regions are filled incrementally (subset → superset), so each fixture
  * uses an exact-match assertion (= `toEqual`) rather than an inline snapshot.
  */
 
@@ -118,7 +117,7 @@ for (const kind of ["midiInput", "midiOutput"] as const) {
   });
 }
 
-// The 9 regions not filled in Phase 3 share the same shape across all fixtures:
+// The regions left empty share the same shape across fixtures:
 // base = totalBytes. This helper builds that shape per fixture.
 const emptyTail = (
   totalBytes: number,
@@ -295,7 +294,7 @@ test("`layout(stereoGain)` = canonical Ex 1 minus meter (= 1024 + 1024 + 512 = 2
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// states region = Phase 7 sub-phase 7.1 (= scalar slots from state.<type>
+// states region (= scalar slots from state.<type>
 // plain factories, packed in declaration order starting after ioScratch)
 // ─────────────────────────────────────────────────────────────────────────
 
@@ -468,7 +467,7 @@ test("`layout(stateBeforeAudio)` = ioScratch packing takes priority regardless o
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// publishShared / publishCounters region = Phase 7 sub-phase 7.2 (= only
+// publishShared / publishCounters region (= only
 // state slots with the publish flag land here; publishShared = single 4-byte
 // word; publishCounters = 8 bytes = sample counter + version counter)
 // ─────────────────────────────────────────────────────────────────────────
@@ -572,7 +571,7 @@ test("`layout(mixedPublishAndPlain)` = slots without publish flag do not appear 
 
 test("`layout(snapshotOnlyNoPublish)` = snapshot config alone leaves publish regions empty", () => {
   // Has snapshot 'persistent' but no publish → publishShared / Counters
-  // both empty (= values retrieved via snapshot blob in sub-phase 11)
+  // both empty (= values retrieved via snapshot blob)
   const graph: CapturedGraph = {
     declarations: [
       {

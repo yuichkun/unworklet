@@ -1,7 +1,6 @@
 /**
- * WASM emission stage of the compile pipeline (= plan Q-F no-argument `process`
- * plus fixed-region WASM exports; one of the per-stage internal modules of plan
- * Q-D).
+ * WASM emission stage of the compile pipeline (no-argument `process`
+ * plus fixed-region WASM exports; one of the per-stage internal modules).
  *
  * Dynamically imports binaryen (= `09-repo-structure.md` §2.4 invariant: it is
  * not included in the static-path consumer's production runtime bundle) and
@@ -115,7 +114,7 @@ const MATH_FN_PREFIX = "$unworklet_";
 const SUBNORMAL_THRESHOLD = 1e-30;
 
 /**
- * `emit` options (= added in sub-phase 7.3). Const-folds sampleRate, as a
+ * `emit` options. Const-folds sampleRate, as a
  * build-time constant, into the publish scheduler's threshold =
  * `Math.round(sampleRate / rateFps)`. default = 48000 (= matches the existing
  * fixture / host default).
@@ -452,7 +451,7 @@ function emitCountedLoop(
 }
 
 /**
- * publish scheduler emit (= sub-phase 7.3, `04-worklet-runtime.md` §7).
+ * publish scheduler emit (= `04-worklet-runtime.md` §7).
  *
  * For each state slot carrying a publish flag, inlined at the end of the process
  * function (`quantum` = samples per call):
@@ -1875,7 +1874,7 @@ function emitExpressionInScope(
           return mod.i64.load(0, BYTES_PER_I64, ptr);
         case "bool":
           // bool has the internal i32 representation (= 0 / 1) and is used by the
-          // caller via `select` / `lt` etc. (= matches Q42 + the sub-phase 7.4
+          // caller via `select` / `lt` etc. (= matches Q42 + the
           // SAB publish path).
           return mod.i32.load(0, BYTES_PER_I32, ptr);
       }
@@ -2252,7 +2251,7 @@ const EVENT_TAIL_OFFSET = 4;
 const EVENT_OVERFLOW_OFFSET = 8;
 
 /**
- * `event.emitIf` WASM emit (= sub-phase 7.6 commit 4, `02-messaging.md` §4 + §5.1).
+ * `event.emitIf` WASM emit (= `02-messaging.md` §4 + §5.1).
  *
  * The fire path, when cond is truthy:
  * 1. load head once
@@ -2468,7 +2467,7 @@ function emitEventEmitIf(
 }
 
 /**
- * `message.onReceive` drain emit (= sub-phase 7.7c, `02-messaging.md` §5.3).
+ * `message.onReceive` drain emit (= `02-messaging.md` §5.3).
  *
  * At the start of each quantum, drain the relevant ring (= walk tail → head and
  * run the handler body at each slot). At the end of the drain, commit tail to

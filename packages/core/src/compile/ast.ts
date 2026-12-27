@@ -1,5 +1,5 @@
 /**
- * Internal AST IR for graph capture (= plan Q-A).
+ * Internal AST IR for graph capture.
  *
  * Tagged union with `kind` discriminant — exhaustive switch in
  * `analyze` / `layout` / `emit` stages catches missing branches at
@@ -259,9 +259,9 @@ export type ParamDecl = {
  * (= 7.4).
  *
  * `snapshot` / `publish` are configured via the `.expose({...})` / `.named()`
- * chain (= sub-phase 7.2, `01-dsl.md` §3.1 + Q42 + Q79):
- * - `snapshot`: unset by default = worklet-private; when set, the value is restored via the snapshot blob (= filled in by sub-phase 11). The default is `'persistent'` for state / param and `'transient'` for buffer.
- * - `publish`: when set, the value is exposed to the main thread (= via SAB / postMessage, sub-phase 7.3-7.5). The type is restricted to f32 / i32 / bool only (= Q42).
+ * chain (`01-dsl.md` §3.1 + Q42 + Q79):
+ * - `snapshot`: unset by default = worklet-private; when set, the value is restored via the snapshot blob. The default is `'persistent'` for state / param and `'transient'` for buffer.
+ * - `publish`: when set, the value is exposed to the main thread (= via SAB / postMessage). The type is restricted to f32 / i32 / bool only (= Q42).
  */
 export type StateDecl = {
   kind: "state";
@@ -335,8 +335,7 @@ export type EventDeclField = {
  *
  * The per-field wire types of `T` follow the Q46 uniform lift rule: every
  * number → i32 (= 4 bytes), every boolean → bool (= 4-byte u32 align),
- * typed-array → §5.2 variable-length content buffer (= filled in by a later
- * sub-phase). The payload arriving from the main side
+ * typed-array → §5.2 variable-length content buffer . The payload arriving from the main side
  * `node.events.<name>.emit(p)` is plain JS = the framework wires it up and
  * dispatches the handler inside the worklet = a fully uniform path with no
  * per-field inference.

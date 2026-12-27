@@ -1,5 +1,5 @@
 /**
- * Round 4 dogfood gap 4 regression. When a consumer forgets to sample a Param
+ * Regression. When a consumer forgets to sample a Param
  * (writing `mul(rawNoise, noiseMix)` instead of `mul(rawNoise, noiseMix[i])`),
  * the TS overload resolution falls through to the last numeric overload (i64)
  * and reports `Argument of type ... is not assignable to parameter of type

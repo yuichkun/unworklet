@@ -1,6 +1,6 @@
 /**
  * Static-analysis stage of the compile pipeline (= `03-compiler.md` §3, the
- * first of the plan Q-D per-stage internal modules).
+ * first of the per-stage internal modules).
  *
  * Layer 3 checks are filled in per kind. Currently implemented:
  *   - `constant-truthy-emitif` (Q32-c): an `emitIf` cond that is syntactically

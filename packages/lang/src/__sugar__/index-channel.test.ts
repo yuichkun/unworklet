@@ -20,7 +20,7 @@
  * infix / comparison / ternary operator (`input.ch(0)[i] * 2`) is not recognized
  * as a DSP expression, so the operator stays raw JS and the lowered module
  * evaluates to NaN / the wrong ternary branch. The working spelling is
- * `input.ch(0).at(i) * 2`. See the structured report.
+ * `input.ch(0).at(i) * 2`.
  */
 
 import { expect, test } from "vite-plus/test";

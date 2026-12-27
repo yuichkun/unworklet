@@ -760,7 +760,7 @@ test("`renderOffline` holds a k-rate param at its value on each quantum's first 
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// state plain factory integration = Phase 7 sub-phase 7.1 completion gate
+// state plain factory integration
 // (= state.f32(0) + load/store + WASM emit via the declarative path
 // persists across render quanta).
 // ─────────────────────────────────────────────────────────────────────────
@@ -769,8 +769,8 @@ test("`renderOffline` preserves state across render quanta (= literal store cros
   // Stores literal 0.6 into the state slot → loads and outputs it in the next block.
   // Confirms that state persists across render quanta (= one instance drives all blocks;
   // WASM memory is maintained across render quanta). NaN from input × subnormal guard
-  // interaction is a separate issue (suspected binaryen duplicate-emit path, tracked in
-  // sub-phase 7.x); the sub-phase 7.1 gate is satisfied by the literal store path alone.
+  // interaction is a separate issue (suspected binaryen duplicate-emit path, not covered here);
+  // this test uses the literal store path alone.
   const stateSet = defineProcessor(() => {
     const out = audioOutput({ channels: 1, name: "main" });
     const stored = state.f32(0);
@@ -909,9 +909,9 @@ test("`renderOffline` state f32 cross-block via input-driven store + load (= acc
 test("`renderOffline` publish scheduler integration (= sampleRate option is reflected in the rateFps gate)", async () => {
   // Simplified canonical Ex 1 meter pattern: store input.ch(0).at(0) per block + publish at 30fps.
   // sampleRate 48000 / rateFps 30 = threshold 1600; fires once after 13 blocks (= 1664 samples).
-  // renderOffline does not expose publishShared / Counters externally (sub-phase 7.4 / 7.5
-  // handle that via the main surface). Here, compile is called directly and memory is inspected
-  // through driver.instantiate to verify that the sampleRate handed off in sub-phase 7.3
+  // renderOffline does not expose publishShared / Counters externally (the main
+  // surface handles that). Here, compile is called directly and memory is inspected
+  // through driver.instantiate to verify that the sampleRate handed off
   // propagates through compile + emit and is folded into the threshold constant.
   const meterProc = defineProcessor(() => {
     const input = audioInput({ channels: 1, name: "main" });
@@ -978,7 +978,7 @@ test("`renderOffline` sampleRate option propagates through compile into the emit
 
   // block 0: forSample writes meter.read() = 0 (initial value) to all samples, then meter.write(0.5).
   // block 1+: forSample writes 0.5 to all samples.
-  // The publish path itself is not observable through SAB / main surface here (= sub-phase 7.4 / 7.5);
+  // The publish path itself is not observable through SAB / main surface here;
   // this test only verifies cross-block state behavior and that the sampleRate option
   // passes through compile (= compile succeeds + output path is maintained).
   const r48 = await renderOffline(meterProc, {
@@ -1030,12 +1030,12 @@ test("`renderOffline` subnormal flush integration (= state.f32 store 1e-40 → 0
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// events real capture (= sub-phase 7.8c). renderOffline walks the
+// events real capture. renderOffline walks the
 // worklet → main event ring from WASM memory and returns it as an
 // OfflineEmittedEvent array.
 // ─────────────────────────────────────────────────────────────────────────
 
-test("`renderOffline` captures emitted events from event ring (= sub-phase 7.8c)", async () => {
+test("`renderOffline` captures emitted events from event ring", async () => {
   const eventProc = defineProcessor(() => {
     const out = audioOutput({ channels: 1, name: "out" });
     const peakEvt = event<{ level: number }>({ to: "main", name: "peak", capacity: 16 });

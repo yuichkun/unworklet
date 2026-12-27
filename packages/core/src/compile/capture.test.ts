@@ -1,6 +1,6 @@
 /**
- * Behavioral tests for the build-time graph capture context (= Step 3.1
- * implementation in `./capture.ts`, plan Q-B module-level mutable global).
+ * Behavioral tests for the build-time graph capture context (implementation
+ * in `./capture.ts`, module-level mutable global).
  *
  * Every branch of every helper is covered: `runCapture` install /
  * restore (including the throw path), the `addStatement` top-level vs

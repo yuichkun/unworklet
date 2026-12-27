@@ -171,7 +171,7 @@ test("shape1 buffer: if(c) buf[i] = v == buf.write(i, select(c, v, buf.read(i)))
 });
 
 test("shape1 buffer: if(c) buf[wp] = v — wp is a bare State<'i32'>, auto-reads on both sides", async () => {
-  // Round 3 dogfood regression. The dogfooder used a moving write pointer:
+  // Regression for a case using a moving write pointer:
   // `if (someBoolNode) buf[wp] = value`, where `wp` is a `State<"i32">`.
   // Before this test, the ifSugar rewrite emitted `buf.write(wp, select(c, v,
   // buf.read(wp)))` — but neither `wp` position was read-wrapped (the pass

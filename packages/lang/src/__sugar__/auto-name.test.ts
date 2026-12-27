@@ -37,7 +37,6 @@
  *   (2) `audioInput(opts)` where `opts` is an identifier (not an object literal)
  *       — auto-name REPLACES the whole argument with `{ name: "<binding>" }`,
  *       DROPPING `channels` and producing a structurally invalid declaration.
- * See the structured report for the minimal repros.
  */
 
 import { expect, test } from "vite-plus/test";

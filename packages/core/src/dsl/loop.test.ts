@@ -1,7 +1,6 @@
 /**
- * `forSample` / `forSample.byN` behavior (= `01-dsl.md` §10). Step 3.3
- * fills `forSample` (= per-sample loop AST node + loopCounter binding);
- * `forSample.byN` is filled in Phase 10 (SIMD) — stub throws until then.
+ * `forSample` / `forSample.byN` behavior (= `01-dsl.md` §10).
+ * `forSample` is a per-sample loop AST node + loopCounter binding.
  */
 
 import { expect, test } from "vite-plus/test";
