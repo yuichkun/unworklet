@@ -148,7 +148,7 @@ ${tail}
 // `.value` / `.subscribe(handler)` typed to its DECLARED scalar — before this
 // fix the witness carried `"f32"` etc. but the client type erased it to
 // `unknown`, so `.value` was `unknown` and a handler had to `as unknown as
-// number` cast. Guidance-dogfood F-09-state.
+// number` cast.
 const stateProc = defineProcessor(() => {
   const meter = state
     .f32(0)
@@ -190,7 +190,7 @@ ${tail}
 // `keys` receives MIDI from main (main should be able to `.send(...)` and
 // `.connectFromWebMIDI(...)`); `arpOut` sends MIDI to main (main should
 // `.onEvent(...)`). Wrong-direction methods must be narrowed away by
-// `MidiPortSurfaceFor<D>` (guidance-dogfood Round 2 gap 3).
+// `MidiPortSurfaceFor<D>`.
 const midiProc = defineProcessor(() => {
   const keys = event.midi({ from: "main", name: "keys" });
   const arpOut = event.midi({ to: "main", name: "arpOut" });

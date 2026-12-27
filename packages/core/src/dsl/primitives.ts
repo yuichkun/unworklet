@@ -90,8 +90,7 @@ function numberLiteral(value: number, t: ScalarType): AstNode {
  * `.expose` — Node<T> shares none of those, so no false positive on captured
  * DSL values. Used to catch a `mul(x, someParam)` mistake at capture time
  * with a message that names Param and the `param[i]` fix (default overload
- * error text reads "not assignable to Node<'i64'>", which is misleading).
- * Guidance-dogfood R4 gap 4. */
+ * error text reads "not assignable to Node<'i64'>", which is misleading). */
 function isParamHandle(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
   if (isWrappedNode(value)) return false;

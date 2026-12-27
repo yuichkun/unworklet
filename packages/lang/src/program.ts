@@ -139,7 +139,7 @@ export type BuildProgramOptions = {
    * `SELF_DIR`. Without this, cross-file subgraph binding types fall through to
    * `any`, silently breaking type-directed sugar passes (bare-state auto-read,
    * operator dispatch, isDspExpr structural fallback) at every cross-file call
-   * site. Guidance-dogfood F-08.
+   * site.
    *
    * Only used on the disk-backed path — the browser / snapshot path forbids
    * cross-file imports (see `lowerToProcessor` error), so it keeps `SELF_DIR`.

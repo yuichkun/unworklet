@@ -124,9 +124,9 @@ export type LowerOptions = {
    * Absolute path of the `.uwk.ts` file this source came from (disk-backed mode
    * only). When provided, the type-directed program roots its in-memory virtuals
    * in `path.dirname(sourcePath)` so sibling `.uwk.ts` imports resolve — the
-   * fix for the cross-file subgraph bare-state auto-read gap (guidance-dogfood
-   * F-08). Omit for runtime-compile (browser) paths that forbid cross-file
-   * imports; `SELF_DIR` is used as before.
+   * fix for the cross-file subgraph bare-state auto-read gap. Omit for
+   * runtime-compile (browser) paths that forbid cross-file imports; `SELF_DIR` is
+   * used as before.
    */
   sourcePath?: string;
 };

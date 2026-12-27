@@ -495,10 +495,10 @@ test("STRUCT: explicit s.read().mul(2) does not get a second read", async () => 
 // A property KEY in an emit payload object literal that *happens to share* a
 // state slot's name must stay literal — only the VALUE side auto-reads. Prior
 // to this guard the pass rewrote the KEY as well (`{ step.read(): step.read() }`),
-// producing a parse error in the lowered virtual TS. Found via guidance-dogfood
-// F-07 (Phase 2 blind builder hit it on a direct `emitIf` call — the existing C4
-// regressions test in `regressions.test.ts` uses the `if(...) port.emit(...)`
-// path where if-sugar rewrites AFTER capture and masks the bug).
+// producing a parse error in the lowered virtual TS. A direct `emitIf` call is
+// what shows it: the C4 test in `regressions.test.ts` uses the
+// `if(...) port.emit(...)` path, where if-sugar rewrites AFTER capture and masks
+// the bug.
 
 test("STRUCT: emit payload KEY matching a state-slot name stays literal (VALUE reads)", async () => {
   const d = `const step = state.i32(0).named("step");

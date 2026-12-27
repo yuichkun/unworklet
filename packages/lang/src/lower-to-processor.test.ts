@@ -108,8 +108,8 @@ test("lowerToProcessor on a library module (subgraph-only) errors clearly", () =
   ).toThrow(/library module|not a processor/i);
 });
 
-test("loadUwkProcessor auto-reads a bare State passed into a cross-file subgraph tick (F-08 regression)", async () => {
-  // Guidance-dogfood F-08. Before the sourcePath threading, the type-directed
+test("loadUwkProcessor auto-reads a bare State passed into a cross-file subgraph tick", async () => {
+  // Before the sourcePath threading, the type-directed
   // program placed its virtual input at the lang package's own SELF_DIR, so a
   // relative import like `./doubler.uwk.ts` in the source couldn't resolve —
   // the subgraph symbol typed `any`, `bareState.ts` refused to auto-read, and

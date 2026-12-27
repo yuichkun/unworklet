@@ -273,7 +273,7 @@ export const lowerUwkSource = (sourcePath: string, source: string): string => {
   // Thread the real path so the type-directed program roots its virtuals in the
   // source's directory — required for sibling `.uwk.ts` subgraph imports to
   // resolve during the sugar passes' type queries (bare-state auto-read,
-  // operator dispatch, isDspExpr structural fallback). Guidance-dogfood F-08.
+  // operator dispatch, isDspExpr structural fallback).
   const lowered = lower(source, {
     exportName: deriveExportName(sourcePath),
     sourcePath,
