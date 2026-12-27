@@ -255,8 +255,7 @@ export type ParamDecl = {
  * Scalar `state.<type>(initial)` slot declaration (`01-dsl.md` §3.1).
  *
  * `initial` is a scalar value (= f32/f64 → number, i32 → number, i64 → bigint,
- * bool → boolean), the same set of type conversions as the SAB publish path
- * (= 7.4).
+ * bool → boolean), the same set of type conversions as the SAB publish path.
  *
  * `snapshot` / `publish` are configured via the `.expose({...})` / `.named()`
  * chain (`01-dsl.md` §3.1 + Q42 + Q79):
@@ -335,8 +334,8 @@ export type EventDeclField = {
  *
  * The per-field wire types of `T` follow the Q46 uniform lift rule: every
  * number → i32 (= 4 bytes), every boolean → bool (= 4-byte u32 align),
- * typed-array → §5.2 variable-length content buffer . The payload arriving from the main side
- * `node.events.<name>.emit(p)` is plain JS = the framework wires it up and
+ * typed-array → §5.2 variable-length content buffer. The payload arriving from
+ * the main side `node.events.<name>.emit(p)` is plain JS = the framework wires it up and
  * dispatches the handler inside the worklet = a fully uniform path with no
  * per-field inference.
  *

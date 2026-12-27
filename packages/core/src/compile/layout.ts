@@ -588,8 +588,8 @@ export function layout(graph: CapturedGraph): Layout {
   const totalBytes = cursor;
 
   // An empty region has base = totalBytes (contiguous), with empty slots /
-  // size 0. When slots are added to such a region, recomputing the bases in turn is just an extension
-  // of the layout function and does not affect the existing
+  // size 0. When slots are added to such a region, recomputing the bases in turn
+  // is just an extension of the layout function and does not affect the existing
   // ioScratch / states / publishShared / publishCounters / eventRings placement
   // (the subset → superset rule).
   return {
