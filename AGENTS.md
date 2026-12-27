@@ -36,7 +36,7 @@ Before adding anything — code, tests, docs, tooling, or spec — check whether
 ## Source of truth
 
 - **The implementation is the truth about behaviour.** There is no separate specification to defer to. A design-time spec drove the v1.0.0 build and was deleted once the implementation shipped and was verified against reality — an unverified second description of the same behaviour can only drift. Recover it from git history at the `v0.1.0` tag if you need the archaeology.
-- **`skills/unworklet/`** is the authoritative _description_ of that behaviour, and the only one kept honest: it is the guide consumers' agents read, its examples compile in CI, and it is re-verified by building real projects from it alone. If you change behaviour, change it there in the same commit.
+- **`skills/unworklet/`** is the authoritative _description_ of that behaviour, and the only one kept honest: it is the guide consumers' agents read, and its examples compile in CI. If you change behaviour, change it there in the same commit.
 - **Guide source references** use ``[cite: path :: `unique source excerpt`]`` (the
   excerpt is a single Markdown code span). Prefer a declaration or distinctive
   expression; CI requires one match after whitespace normalization. Use a full
