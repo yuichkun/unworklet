@@ -20,6 +20,15 @@ Guidance for AI agents working on unworklet itself.
 
 `unworklet` — a TypeScript-first framework for declarative Audio Worklet DSP, compiled to WebAssembly. It is published: five packages ship from `packages/`, versioned in lockstep (see `RELEASE.md`).
 
+## Everything here is public
+
+People who have never met the maintainers read this repository and its GitHub pages, often with their own AI, to decide whether to use unworklet, trust it or build on it. This covers code, comments, docs, tests, commit messages, pull requests, issues and release notes.
+
+- Write in English.
+- Write what a reader can understand and check with this repository and pages anyone can open. Do not link to, name or number anything else, such as a private tracker's issue, a private note, a chat, an AI session or a file on your machine. Write what it says instead, or leave it out.
+- unworklet serves every project the same way. Give reasons that hold for any processor and any host, such as "an AudioContext can run at any sample rate", not the needs of one product. Projects that use unworklet, such as [den](https://github.com/yuichkun/den), may appear as examples. Do not name other products or repositories of the maintainers' company.
+- Do not write what someone sent in private, or a maintainer's real name. Say "a maintainer", or mention a GitHub account.
+
 ## Delete or simplify first
 
 Before adding anything — code, tests, docs, tooling, or spec — check whether the goal can be met by deleting or simplifying what already exists. Check work against the feature's original intent (`docs/decisions-log.md`); work outside that intent is a candidate to drop, not to perfect.
@@ -27,7 +36,7 @@ Before adding anything — code, tests, docs, tooling, or spec — check whether
 ## Source of truth
 
 - **The implementation is the truth about behaviour.** There is no separate specification to defer to. A design-time spec drove the v1.0.0 build and was deleted once the implementation shipped and was verified against reality — an unverified second description of the same behaviour can only drift. Recover it from git history at the `v0.1.0` tag if you need the archaeology.
-- **`skills/unworklet/`** is the authoritative _description_ of that behaviour, and the only one kept honest: it is the guide consumers' agents read, its examples compile in CI, and it is re-verified by building real projects from it alone (the `guidance-dogfood` skill). If you change behaviour, change it there in the same commit.
+- **`skills/unworklet/`** is the authoritative _description_ of that behaviour, and the only one kept honest: it is the guide consumers' agents read, and its examples compile in CI. If you change behaviour, change it there in the same commit.
 - **Guide source references** use ``[cite: path :: `unique source excerpt`]`` (the
   excerpt is a single Markdown code span). Prefer a declaration or distinctive
   expression; CI requires one match after whitespace normalization. Use a full
@@ -146,8 +155,8 @@ gate; passing either one does not establish coverage in the other execution real
 
 - **Types-only files** (no functions or branches, e.g. `packages/core/src/types.ts`)
 - **Public surface re-export hubs** (`index.ts` files that contain only `export` statements)
-- **`experiments/*`** (Phase 1 learning PoCs, outside the main implementation)
-- **`examples/*`** (consumer-facing samples; behavioral tests may be added at Step 3.7 and later, but they are outside the coverage gate scope)
+- **`experiments/*`** (learning PoCs, outside the main implementation)
+- **`examples/*`** (consumer-facing samples; behavioral tests may be added, but they are outside the coverage gate scope)
 
 List the applicable paths in `test.coverage.exclude` in each package's `vite.config.ts`.
 
@@ -174,7 +183,7 @@ List the applicable paths in `test.coverage.exclude` in each package's `vite.con
 
 ## DevTools panel — recurring violations to avoid (HARD CONTRACT)
 
-These 5 design directions surfaced during the 5-F panel grill and were **explicitly rejected** by the reviewer. Treat them as permanently blocked — do not re-introduce them under refactor, plan revisions, or "wouldn't it be nice if..." arguments. Each entry carries the reason so the rule survives future re-evaluation.
+These 5 design directions were **explicitly rejected** by the reviewer. Treat them as permanently blocked — do not re-introduce them under refactor, plan revisions, or "wouldn't it be nice if..." arguments. Each entry carries the reason so the rule survives future re-evaluation.
 
 1. **MediaRecorder for audio capture.** Reject. WebM is browser-internal; bug reports need to be openable in any DAW or audio tool. The only sanctioned recording path is `AnalyserNode` → main-thread ring buffer (10 s rolling) → in-house 16-bit signed PCM WAV encoder.
 2. **Domain-specific layout baked into the framework UI** (e.g. polysynth "voice 8 grid", envelope chips, amp meter bars). Reject. unworklet does not interpret user domain; the panel surfaces declared `state.publish` / `buffer.publish` slots through type-driven representations + a switchable dropdown. Anything beyond that is user-land UI.
@@ -182,11 +191,11 @@ These 5 design directions surfaced during the 5-F panel grill and were **explici
 4. **Swap history panel for `replaceProcessor`.** Reject. `replaceProcessor` returns `ReplaceResult` synchronously, and the Q63 accumulation warning fires once. There is no need to model a history surface — framework does not orchestrate the swap (`docs/decisions-log.md` Q50).
 5. **Time-travel debugging (= scrubbing to past sample state).** Reject. Cannot satisfy realtime invariants + IIR state cannot be deterministically rewound. Use the Record sub-tab to capture short windows for offline analysis instead.
 
-If any of these proposals re-appear in a new panel grill, the conversation stops until the proposer either argues why the rejection reason no longer applies, or the proposal is dropped.
+If any of these proposals comes up again, the conversation stops until the proposer either argues why the rejection reason no longer applies, or the proposal is dropped.
 
 ## Mock data rule (HARD CONTRACT)
 
-DevTools UI mocks are not decoration. They are the design contract that real composables get swapped into at the end of Phase 6. Therefore every mock obeys three properties:
+DevTools UI mocks are not decoration. They are the design contract that real composables get swapped into. Therefore every mock obeys three properties:
 
 1. **Real-world**: drawn from the processors in `packages/offline/src/canonical.test.ts` and `examples/demo`, not invented for visual polish. Slot names, port names, capacities, sysex byte patterns reflect what an actual unworklet processor would declare.
 2. **Diverse**: covers every published type the framework exposes (= `state.f32` / `state.i32` / `state.bool` + `buffer.f32` / `buffer.i32` / `buffer.bool` / `buffer.u8`) through natural use cases rather than padding one type across many slots.

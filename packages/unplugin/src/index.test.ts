@@ -704,7 +704,7 @@ test("the DevTools bridge resolves to the module that can be loaded by the injec
 
 test("dev mode: load returns JS that points moduleUrl through Vite's `/@id/` virtual + wasmUrl at the hash-pinned middleware URL", async () => {
   const result = await callLoadInServeMode(`${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`, {
-    root: "/Users/yuichkun/workspace/unworklet/examples/01-stereo-gain",
+    root: "/project/examples/01-stereo-gain",
   });
   const js = result as string;
   // Dev mode must NOT use the rollup placeholder (= it doesn't get rewritten
@@ -726,7 +726,7 @@ test("dev mode: relative `base: './'` falls back to absolute `/` for internal de
   // browser's resolved `/__unworklet/...` request. Normalize to absolute
   // path for dev internal URLs.
   const result = await callLoadInServeMode(`${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`, {
-    root: "/Users/yuichkun/workspace/unworklet/examples/01-stereo-gain",
+    root: "/project/examples/01-stereo-gain",
     base: "./",
   });
   const js = result as string;
@@ -740,7 +740,7 @@ test("dev mode: relative `base: './'` falls back to absolute `/` for internal de
 
 test("dev mode: moduleUrl + wasmUrl carry the SAME revision hash inside a single load call", async () => {
   const result = await callLoadInServeMode(`${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`, {
-    root: "/Users/yuichkun/workspace/unworklet/examples/01-stereo-gain",
+    root: "/project/examples/01-stereo-gain",
   });
   const js = result as string;
   const moduleMatch = js.match(/moduleUrl: "[^"]*\?v=([0-9a-f]{8})"/);
@@ -764,7 +764,7 @@ test("dev mode: emits no rolldown chunk / asset (= no emitFile calls)", async ()
 
 test("dev mode: encoded source path round-trips through base64url", async () => {
   const result = await callLoadInServeMode(`${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`, {
-    root: "/Users/yuichkun/workspace/unworklet/examples/01-stereo-gain",
+    root: "/project/examples/01-stereo-gain",
   });
   const js = result as string;
   const match = js.match(/\/__unworklet\/([A-Za-z0-9_-]+)\/[0-9a-f]{8}\/wasm/);
@@ -933,7 +933,7 @@ test("dev middleware passes to next() when the URL part is neither 'wasm' nor 'w
 
 test("dev middleware serves WASM bytes for an allowlisted source at the hash-pinned URL", async () => {
   const { plugin, middleware } = await setupServeMiddleware({
-    root: "/Users/yuichkun/workspace/unworklet/examples/01-stereo-gain",
+    root: "/project/examples/01-stereo-gain",
   });
   await primeAllowlist(plugin, FIXTURE_GAIN_PATH);
   // Drive the load hook in dev mode so the plugin compiles + records a
@@ -1550,7 +1550,7 @@ test("dev middleware fresh-compiles on snapshot miss and replies 410 when the re
   // silently serving the new bytes (= would skew with the still-stale
   // moduleUrl meta on the client), it emits a 410 Gone.
   const { plugin, middleware } = await setupServeMiddleware({
-    root: "/Users/yuichkun/workspace/unworklet/examples/01-stereo-gain",
+    root: "/project/examples/01-stereo-gain",
   });
   await primeAllowlist(plugin, FIXTURE_GAIN_PATH);
   // Request a hash the snapshot ring has never seen — the middleware
@@ -1576,7 +1576,7 @@ test("dev middleware fresh-compiles on snapshot miss and serves the bytes when t
   // load path so no snapshot is recorded up front). The middleware
   // must recompile, record the fresh snapshot, and serve the bytes.
   const { plugin, middleware } = await setupServeMiddleware({
-    root: "/Users/yuichkun/workspace/unworklet/examples/01-stereo-gain",
+    root: "/project/examples/01-stereo-gain",
   });
   await primeAllowlist(plugin, FIXTURE_GAIN_PATH);
   const wrapper = (await callLoadInServeMode(`${VIRTUAL_ID_PREFIX}${FIXTURE_GAIN_PATH}`, {
@@ -1605,7 +1605,7 @@ test("dev middleware responds 500 when the source module fails to evaluate", asy
   // Trigger via a fixture that has no defineProcessor exports —
   // pickCompiledProcessor throws synchronously inside the async IIFE.
   const { plugin, middleware } = await setupServeMiddleware({
-    root: "/Users/yuichkun/workspace/unworklet/examples/01-stereo-gain",
+    root: "/project/examples/01-stereo-gain",
   });
   await primeAllowlist(plugin, FIXTURE_NO_PROCESSOR_PATH);
   const encoded = Buffer.from(FIXTURE_NO_PROCESSOR_PATH, "utf8").toString("base64url");

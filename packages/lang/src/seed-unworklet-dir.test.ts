@@ -10,8 +10,7 @@
  * them tsc falls back to `commonjs` / `node`, which cannot see the modern
  * `package.json` `exports` conditions of `@unworklet/*`. The ambient identifiers
  * (`noiseSource`, `state`, `event`, …) then type as `any`, and misuse like
- * `noiseSource() * 0.5` (missing `.next()`) slips past the type check — a form
- * of the type ⟺ works break that guidance-dogfood F-11-types found.
+ * `noiseSource() * 0.5` (missing `.next()`) slips past the type check.
  */
 
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";

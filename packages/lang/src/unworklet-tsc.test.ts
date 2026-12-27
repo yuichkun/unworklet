@@ -393,7 +393,7 @@ process(() => {
   expect(code).toBe(0);
 });
 
-// F-11-types: guidance-dogfood F-11 discovered that misuse of factory-handle
+// Misuse of factory-handle
 // primitives (a `NoiseSource` used as a `Node<"f32">` — missing `.next()`)
 // passes tsc silently and only crashes at graph capture. The sugar pass's
 // isDspExpr classifier does not recognise `NoiseSource` as a DSP value, so
