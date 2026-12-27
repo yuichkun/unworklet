@@ -883,7 +883,7 @@ test("`emit` rejects expression-kind nodes in statement position (= structural g
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// stateLoad / stateStore — Phase 7 sub-phase 7.1
+// stateLoad / stateStore
 // (state.<type> plain factory: load/store WASM emit + subnormal flush guard for f32/f64)
 // All 5 scalar type round-trips + subnormal guard boundary cases + unknown slot rejection.
 // ─────────────────────────────────────────────────────────────────────────
@@ -1852,7 +1852,7 @@ test("subnormal guard: audioInRead * literal store after forSample (offline inte
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// Per-block publish scheduler — Phase 7 sub-phase 7.3
+// Per-block publish scheduler
 // (state slots with publish flag: at process end, counter += 128;
 //  when counter >= threshold: copy + increment version + counter -= threshold)
 // ─────────────────────────────────────────────────────────────────────────
@@ -2275,7 +2275,7 @@ test("subnormal guard f64: stateLoad source (no cross-precision path)", async ()
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// `event.emitIf` WASM emit (sub-phase 7.6 commit 4)
+// `event.emitIf` WASM emit
 //
 // Lowers AST `eventEmitIf` to WASM IR:
 // - cond branch (fire when truthy, skip when falsy)
@@ -2624,7 +2624,7 @@ test("`emit` throws on unknown event slot in eventEmitIf", async () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// `message.onReceive` WASM emit (sub-phase 7.7c)
+// `message.onReceive` WASM emit
 //
 // At the start of each quantum: drain all message rings (walk from tail to
 // head, run handler body for each slot). `messageFieldRead` inside the handler

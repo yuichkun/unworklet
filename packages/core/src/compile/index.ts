@@ -6,7 +6,7 @@
  * `renderOffline`, `replaceProcessor`, and pure Node / browser host
  * scripts that build processors at runtime) call.
  *
- * Orchestrates the 4 per-stage internal modules (= plan Q-D):
+ * Orchestrates the 4 per-stage internal modules:
  *
  *   capturedGraph = processor.__capture(sampleRate,   ← re-capture for the target
  *                     renderQuantumSize)               (= ctx.sampleRate coefficients,
@@ -126,8 +126,8 @@ export function makeDriver(graph: CapturedGraph, lay: Layout, wasm: Uint8Array):
   // walk to call writeInput / writeParam / readOutput. Include only the 3 kinds
   // audioInput / audioOutput / param, and exclude state / buffer / event / message /
   // midi declarations (= driver consumers never write into a state slot — state stays
-  // fully inside WASM and the main-thread surface is fetched via a separate path,
-  // filled in sub-phase 7.x). A prior "treat as param in the else branch" path was the
+  // fully inside WASM and the main-thread surface is fetched via a separate path).
+  // A prior "treat as param in the else branch" path was the
   // root-cause bug that misidentified state as a param and wrote NaN into a state slot
   // (= overwritten by `paramScratch.fill(undefined)`), so this is refactored into an
   // explicit white-list path.

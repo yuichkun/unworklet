@@ -1,5 +1,5 @@
 /**
- * Linear-memory layout stage of the compile pipeline (carves out the plan Q-C
+ * Linear-memory layout stage of the compile pipeline (carves out the
  * sub-regions and auto-packs each region in declaration order).
  *
  * A `Layout` holds the 10 sub-regions enumerated in `03-compiler.md` §4 (states /
@@ -9,11 +9,10 @@
  * with each base computed dynamically and the slots within a region packed in
  * declaration order.
  *
- * Phase 7 sub-phase 7.1 fills the `states` region: scalar slots for the
+ * The `states` region holds scalar slots for the
  * `state.<type>(initial)` plain factory, packed in declaration order by
  * per-type byte size. The states region is placed immediately after the
- * ioScratch packing, with the remaining 8 regions contiguous up to `totalBytes`
- * (filled in by later sub-phases).
+ * ioScratch packing, with the remaining 8 regions contiguous up to `totalBytes`.
  */
 
 import { DEFAULT_RENDER_QUANTUM_SIZE } from "../dsl/constants.ts";
@@ -25,7 +24,7 @@ const BYTES_PER_F32 = 4;
 /**
  * Byte size of a scalar state slot (`01-dsl.md` §3.1 + Q42).
  * f32 / i32 / bool = 4 bytes (bool uses an internal i32 representation), and
- * f64 / i64 = 8 bytes. Aligned with the SAB-publish copy path in sub-phase 7.4.
+ * f64 / i64 = 8 bytes. Aligned with the SAB-publish copy path.
  */
 const STATE_SLOT_BYTES: Record<ScalarType, number> = {
   f32: 4,
@@ -300,7 +299,7 @@ export function layout(graph: CapturedGraph): Layout {
   }
 
   // states packing: based at the end of ioScratch, allocate per-type byte size
-  // in declaration order (Q42 + aligned with the sub-phase 7.4 SAB publish path).
+  // in declaration order (Q42 + aligned with the SAB publish path).
   const statesBase = cursor;
   const stateSlots: Record<string, number> = {};
   for (const decl of graph.declarations) {
@@ -311,7 +310,7 @@ export function layout(graph: CapturedGraph): Layout {
   }
 
   // publishShared packing: based at the end of states, allocate only the state
-  // slots that carry a publish flag, in declaration order (sub-phase 7.2, every
+  // slots that carry a publish flag, in declaration order (every
   // type a single 4-byte word = Q42). State slots without a publish flag do not
   // land here.
   const publishSharedBase = cursor;
@@ -588,10 +587,9 @@ export function layout(graph: CapturedGraph): Layout {
   }
   const totalBytes = cursor;
 
-  // The 4 regions not filled in sub-phase 7.7b all have base = totalBytes
-  // (contiguous), with empty slots / size 0. When a later sub-phase adds slots
-  // to one of those regions, recomputing the bases in turn is just an extension
-  // of the layout function and does not affect the existing
+  // An empty region has base = totalBytes (contiguous), with empty slots /
+  // size 0. When slots are added to such a region, recomputing the bases in turn
+  // is just an extension of the layout function and does not affect the existing
   // ioScratch / states / publishShared / publishCounters / eventRings placement
   // (the subset → superset rule).
   return {

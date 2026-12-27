@@ -2,8 +2,7 @@
  * Behavior of the static-analysis stage (= `03-compiler.md` §3,
  * the first internal module of the Q-D stage plan).
  *
- * Phase 3 = noop = returns `[]` only (= Layer 3 checks in the layered error
- * model are filled by subsequent phases; plan specifies "analyze is Phase 3 = noop").
+ * Layer 3 checks of the layered error model live in this stage.
  */
 
 import { expect, test } from "vite-plus/test";
@@ -118,7 +117,7 @@ test("`analyze(emptyGraph)` returns an empty diagnostics array", () => {
   expect(analyze(emptyGraph)).toEqual([]);
 });
 
-test("`analyze(populatedGraph)` returns an empty diagnostics array (= Phase 3 noop)", () => {
+test("`analyze(populatedGraph)` returns an empty diagnostics array", () => {
   expect(analyze(populatedGraph)).toEqual([]);
 });
 

@@ -4,7 +4,7 @@
  * falls into the "multiple export" error path of `pickCompiledProcessor`
  * (v1.0.0 convention: one file, one processor).
  *
- * The body uses only the surface filled in Phase 3 (same shape as canonical
+ * The body uses only a small surface (same shape as canonical
  * Ex 1) and does not exercise stub surface such as
  * `out.ch(...).at(...).write(...)`.
  */

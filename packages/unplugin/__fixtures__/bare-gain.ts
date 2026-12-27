@@ -5,7 +5,7 @@
  * stripping the `.processor` suffix.
  *
  * The DSP graph matches canonical Example 1 without the meter node, covering
- * only the surface area filled by Phase 3 (no stub paths hit).
+ * only the surface area that is implemented (no stub paths hit).
  */
 
 import { audioInput, audioOutput, defineProcessor, forSample, param } from "@unworklet/core";

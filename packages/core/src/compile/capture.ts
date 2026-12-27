@@ -1,12 +1,12 @@
 /**
- * Build-time graph capture context (= plan Q-B).
+ * Build-time graph capture context.
  *
  * Module-level mutable `currentCapture` holds the active context for
  * the duration of a `defineProcessor` body invocation. Primitives
  * (`mul` / `forSample` / `audioInput` / etc.) push declarations and
  * AST nodes into this context via the helpers below.
  *
- * Concurrent compile is not a Phase 3 requirement (= one process at a
+ * Concurrent compile is not a requirement (= one process at a
  * time through `renderOffline`). Switching to `AsyncLocalStorage`
  * later affects only the helpers in this file — the public primitive
  * surface stays unchanged.
@@ -21,7 +21,7 @@ export type CaptureContext = {
   statements: AstNode[];
   /**
    * When non-null, primitive calls append into this array instead of
-   * the top-level `statements`. Set by `forSample` (= plan Step 3.3)
+   * the top-level `statements`. Set by `forSample`
    * for the duration of its callback.
    */
   currentLoopBody: AstNode[] | null;
@@ -184,8 +184,8 @@ export function finalize(ctx: CaptureContext): CapturedGraph {
 
 // ─────────────────────────────────────────────────────────────────────────
 // `Node<T>` proxy = wraps an AST node + carries the method-form dispatch
-// table populated by `dsl/primitives.ts` (= plan Step 3.3) and
-// `dsl/declarations.ts` (= plan Step 3.4).
+// table populated by `dsl/primitives.ts` and
+// `dsl/declarations.ts`.
 // ─────────────────────────────────────────────────────────────────────────
 
 const astPayload: unique symbol = Symbol("unworklet.astPayload");

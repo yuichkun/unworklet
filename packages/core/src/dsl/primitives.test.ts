@@ -1,7 +1,7 @@
 /**
  * Primitive operator behavior (= `01-dsl.md` §2.1, `decisions-log.md`
- * Q77). Step 3.3 = `mul` fill (= free function + `Node<T>.mul` method
- * form + literal lift); remaining primitives keep their throw stubs.
+ * Q77). `mul` = free function + `Node<T>.mul` method
+ * form + literal lift.
  */
 
 import { expect, test } from "vite-plus/test";
@@ -19,7 +19,7 @@ import * as P from "./primitives.ts";
 import { abs, max, mul } from "./primitives.ts";
 
 // ─────────────────────────────────────────────────────────────────────────
-// mul = Step 3.3 fill
+// mul
 // ─────────────────────────────────────────────────────────────────────────
 
 test("`mul(node, node)` returns a `Node` carrying a `mul` AST with both operand ASTs", () => {
@@ -71,7 +71,7 @@ test("`Node<T>.mul(number)` method form accepts JS literals (= Q33 literal lift)
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// abs / max = sub-phase 7.8a fill (required by canonical Ex 1 meter)
+// abs / max (required by canonical Ex 1 meter)
 // ─────────────────────────────────────────────────────────────────────────
 
 test("`abs(node)` returns a `Node` carrying an `abs` AST", () => {
@@ -597,7 +597,7 @@ test("`select` AST type tracks the scalar type of its branches (i32 branches →
   });
   const a = wrapAst<"i32">({ kind: "stateLoad", type: "i32", name: "x" });
   const b = wrapAst<"i32">({ kind: "stateLoad", type: "i32", name: "y" });
-  // Hardcoding f32 would cause an i32 select to be mistyped as f32, bypassing the guard (codex P1).
+  // Hardcoding f32 would cause an i32 select to be mistyped as f32, bypassing the guard.
   expect(unwrapAst(P.select(cond, a, b))).toMatchObject({ kind: "select", type: "i32" });
 });
 

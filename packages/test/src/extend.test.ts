@@ -85,7 +85,7 @@ test("`toHaveRmsUnder` (chain) fail = RMS >= threshold", () => {
   expect(() => expect(monoResult(filled(8, 1.0))).toHaveRmsUnder(-3)).toThrow(/RMS/);
 });
 
-test("`toMatchEvents` (chain) happy = empty arrays match (= Phase 4 subset)", () => {
+test("`toMatchEvents` (chain) happy = empty arrays match", () => {
   expect(monoResult(filled(8, 0))).toMatchEvents([]);
 });
 
@@ -99,7 +99,7 @@ test("`toMatchEvents` (chain) fail = length mismatch", () => {
   expect(() => expect(result).toMatchEvents([])).toThrow(/length/);
 });
 
-test("`toMatchState` (chain) happy = empty blobs match (= Phase 4 subset)", () => {
+test("`toMatchState` (chain) happy = empty blobs match", () => {
   expect(monoResult(filled(8, 0))).toMatchState(new Uint8Array(0));
 });
 

@@ -22,7 +22,7 @@ import { render } from "./render.ts";
 test("Node<'f32x4'> exposes only vector ops at the type level (type-only guard)", () => {
   // Never called — the body asserts the f32x4 method surface (`01-dsl.md` §7.2).
   // The `@ts-expect-error` lines fail `vp check` if a scalar method ever leaks
-  // onto f32x4 (= the Phase 10 "types pass but capture throws" regression).
+  // onto f32x4 (= the "types pass but capture throws" regression).
   const _guard = (): void => {
     const v = splat(f32(1));
     v.add(v); // ✓ vector arithmetic is available
