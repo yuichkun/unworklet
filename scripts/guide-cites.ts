@@ -141,9 +141,9 @@ export function validateGuideCitations(
       if (url.username || url.password || url.search || url.hash) return false;
       return (
         (url.host === "github.com" &&
-          /^\/yuichkun\/unworklet\/(?:blob|raw)\/.+\/$/i.test(url.pathname)) ||
+          /^\/escentier\/unworklet\/(?:blob|raw)\/.+\/$/i.test(url.pathname)) ||
         (url.host === "raw.githubusercontent.com" &&
-          /^\/yuichkun\/unworklet\/.+\/$/i.test(url.pathname))
+          /^\/escentier\/unworklet\/.+\/$/i.test(url.pathname))
       );
     } catch {
       return false;

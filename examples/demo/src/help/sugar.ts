@@ -6,7 +6,7 @@ function processor(declarations: string, body: string): string {
   return `${io}\n${declarations}\nprocess(() => {\n  forSample((i) => {\n    ${body}\n  });\n});`;
 }
 const reference = (file: string) =>
-  `https://github.com/yuichkun/unworklet/blob/main/packages/lang/src/${file}`;
+  `https://github.com/escentier/unworklet/blob/main/packages/lang/src/${file}`;
 
 export const sugarEntries: SugarEntry[] = [
   {

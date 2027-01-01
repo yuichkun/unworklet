@@ -14,7 +14,7 @@ Guidance for AI agents working on unworklet itself.
 >   [`packages/test/README.md`](./packages/test/README.md).
 > - [`skills/unworklet/SKILL.md`](./skills/unworklet/SKILL.md) — the same surface as an
 >   agent skill, installable into any client with
->   `npx skills add https://github.com/yuichkun/unworklet/tree/main/skills/unworklet`.
+>   `npx skills add https://github.com/escentier/unworklet/tree/main/skills/unworklet`.
 
 ## What this repository is
 
@@ -26,7 +26,7 @@ People who have never met the maintainers read this repository and its GitHub pa
 
 - Write in English.
 - Write what a reader can understand and check with this repository and pages anyone can open. Do not link to, name or number anything else, such as a private tracker's issue, a private note, a chat, an AI session or a file on your machine. Write what it says instead, or leave it out.
-- unworklet serves every project the same way. Give reasons that hold for any processor and any host, such as "an AudioContext can run at any sample rate", not the needs of one product. Projects that use unworklet, such as [den](https://github.com/yuichkun/den), may appear as examples. Do not name other products or repositories of the maintainers' company.
+- unworklet serves every project the same way. Give reasons that hold for any processor and any host, such as "an AudioContext can run at any sample rate", not the needs of one product. Projects that use unworklet, such as [den](https://github.com/escentier/den), may appear as examples. Do not name other products or repositories of the maintainers' company.
 - Do not write what someone sent in private, or a maintainer's real name. Say "a maintainer", or mention a GitHub account.
 
 ## Delete or simplify first

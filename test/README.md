@@ -137,12 +137,12 @@ HEAD and pull-request merge-tree results separate and disclose runner variance.
 ## Known limits
 
 The portfolio does not yet establish every desired guarantee. The bounded matrix
-above addresses layer D in [#14](https://github.com/yuichkun/unworklet/issues/14);
+above addresses layer D in [#14](https://github.com/escentier/unworklet/issues/14);
 the generic event/message corpus above addresses part of layer C. Remaining
 ring/wire cases and debug self-check work stay open. Track
-real-time CPU/deadline/xrun budgets in [#24](https://github.com/yuichkun/unworklet/issues/24),
+real-time CPU/deadline/xrun budgets in [#24](https://github.com/escentier/unworklet/issues/24),
 and deterministic MIDI boundaries and missing semantic assertions in
-[#31](https://github.com/yuichkun/unworklet/issues/31).
+[#31](https://github.com/escentier/unworklet/issues/31).
 
 A finite/bounded scrubbed output does not by itself prove zero scrubbing. A
 payload length or nonempty event prefix does not establish exact contents or

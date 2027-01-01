@@ -845,7 +845,7 @@ node.events.meter.on((p) => p.pk); // 0.1.0: compiled. 0.2.0: Property 'pk' does
 Remove the casts; fix what the new types reject. One gap remains: if two
 processors in a project share a file basename (`a/tone.uwk.ts` and
 `b/tone.uwk.ts`), only one of them gets the typed surface and the other still
-resolves to `unknown` — see [#46](https://github.com/yuichkun/unworklet/issues/46).
+resolves to `unknown` — see [#46](https://github.com/escentier/unworklet/issues/46).
 
 **`unworklet-tsc` now type-checks against real processor types on a cold
 checkout, so it can surface errors it previously hid.** It generates
@@ -904,7 +904,7 @@ processors only. Two consequences:
   for each:
 
   ```sh
-  npx skills add https://github.com/yuichkun/unworklet/tree/main/skills/unworklet
+  npx skills add https://github.com/escentier/unworklet/tree/main/skills/unworklet
   ```
 
 - **`unworklet-tsc` self-seeds `.unworklet/tsconfig.json`**, so a cold clone whose

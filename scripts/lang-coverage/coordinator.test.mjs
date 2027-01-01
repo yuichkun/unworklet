@@ -12,7 +12,7 @@ import {
 const env = {
   GITHUB_SERVER_URL: "https://github.com",
   GITHUB_API_URL: "https://api.github.com",
-  GITHUB_REPOSITORY: "yuichkun/unworklet",
+  GITHUB_REPOSITORY: "escentier/unworklet",
   GITHUB_RUN_ID: "37572358496",
   GITHUB_RUN_ATTEMPT: "2",
   GITHUB_EVENT_NAME: "pull_request",
@@ -259,7 +259,7 @@ void test("polling waits for partial discovery and completion with capped expone
   }
   assert.equal(
     fixture.requests[1].url,
-    `https://api.github.com/repos/yuichkun/unworklet/actions/runs/${env.GITHUB_RUN_ID}/attempts/2/jobs?per_page=100&page=1`,
+    `https://api.github.com/repos/escentier/unworklet/actions/runs/${env.GITHUB_RUN_ID}/attempts/2/jobs?per_page=100&page=1`,
   );
 });
 

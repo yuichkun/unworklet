@@ -45,3 +45,13 @@ test("the shared version is plain semver", () => {
   // non-semver `version` outright, and the tag derives from this string.
   expect(readVersion("packages/core/package.json")).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
 });
+
+test.each(PUBLISHED_PACKAGES)("%s points to the publishing repository", (name) => {
+  const repo = "https://github.com/escentier/unworklet";
+  const file = path.join(REPO, "packages", name, "package.json");
+  expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+    homepage: `${repo}#readme`,
+    bugs: `${repo}/issues`,
+    repository: { type: "git", url: `git+${repo}.git`, directory: `packages/${name}` },
+  });
+});
