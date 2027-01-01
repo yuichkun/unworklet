@@ -204,7 +204,7 @@ test.each(
   proseContainers.flatMap(([name, render]) =>
     [
       `[source](${file}?plain=1#L12)`,
-      `[source](https://github.com/yuichkun/unworklet/blob/main/${file}?plain=1#L12-L34)`,
+      `[source](https://github.com/escentier/unworklet/blob/main/${file}?plain=1#L12-L34)`,
       `[source][compiler]`,
       `[compiler (L12-L34)](${file})`,
       `[compiler at L12](${file})`,
@@ -395,7 +395,7 @@ test.each(["css", "html", "svg", "json", "woff2", "custom", "7z", "my_ext"])(
 test("a full source path in a link still checks numeric fragments", () => {
   expect(
     validateGuideCitations(
-      `[source](https://github.com/yuichkun/unworklet/blob/main/${file}#L12)`,
+      `[source](https://github.com/escentier/unworklet/blob/main/${file}#L12)`,
       read(anchor),
     ).join("\n"),
   ).toContain("numeric source location");
@@ -426,7 +426,7 @@ test.each(
     [
       `${file}?plain=1#L12`,
       `\`${file}?plain=1#L12-L34\``,
-      `\`https://github.com/yuichkun/unworklet/blob/main/${file}?plain=1#128\``,
+      `\`https://github.com/escentier/unworklet/blob/main/${file}?plain=1#128\``,
     ].map((content) => [name, render(content)]),
   ),
 )("query-bearing numeric references are rejected in every prose form: %s", (_, markdown) => {
@@ -562,8 +562,8 @@ test.each([
   file.replaceAll("/", "\\"),
   `https://example.com/${file}`,
   `https://github.com/another/repo/blob/main/${file}`,
-  `https://example.com/?url=https://github.com/yuichkun/unworklet/blob/main/${file}`,
-  `https://github.com/yuichkun/unworklet/blob/../../../another/repo/${file}`,
+  `https://example.com/?url=https://github.com/escentier/unworklet/blob/main/${file}`,
+  `https://github.com/escentier/unworklet/blob/../../../another/repo/${file}`,
 ])("unmarked local path prefixes are validated before reading: %s", (source) => {
   for (const markdown of [`See ${source}`, `See \`${source}\``, `[source](${source})`]) {
     const checked: string[] = [];
@@ -590,7 +590,7 @@ test.each([
   `[compiler :12-34](${file})`,
   `[compiler :12](${file})`,
   `[compiler (:L12-L34) setting](${file})`,
-  `[source](https://github.com/yuichkun/unworklet/blob/main/README.md#L12)`,
+  `[source](https://github.com/escentier/unworklet/blob/main/README.md#L12)`,
 ])("coordinates with descriptive label suffixes are rejected: %s", (markdown) => {
   expect(validateGuideCitations(markdown, read(anchor)).join("\n")).toContain(
     "numeric source location",
@@ -610,13 +610,13 @@ test.each([
   `[voices: 8](${file})`,
   `[compiler:12](${file})`,
   "[compiler :12-34](src/check.uwk.ts)",
-  `[source](https://github.com/yuichkun/unworklet/blob/main/${file})`,
-  `See https://github.com/yuichkun/unworklet/blob/main/${file}`,
-  `[source](https://raw.githubusercontent.com/yuichkun/unworklet/main/${file})`,
-  `[source](https://github.com/yuichkun/unworklet/blob/feature/citations/${file})`,
-  `[source](https://raw.githubusercontent.com/yuichkun/unworklet/feature/citations/${file})`,
-  `[source](https://github.com/yuichkun/unworklet/blob/feature/scripts/citations/${file})`,
-  `[source](https://raw.githubusercontent.com/yuichkun/unworklet/feature/scripts/citations/${file})`,
+  `[source](https://github.com/escentier/unworklet/blob/main/${file})`,
+  `See https://github.com/escentier/unworklet/blob/main/${file}`,
+  `[source](https://raw.githubusercontent.com/escentier/unworklet/main/${file})`,
+  `[source](https://github.com/escentier/unworklet/blob/feature/citations/${file})`,
+  `[source](https://raw.githubusercontent.com/escentier/unworklet/feature/citations/${file})`,
+  `[source](https://github.com/escentier/unworklet/blob/feature/scripts/citations/${file})`,
+  `[source](https://raw.githubusercontent.com/escentier/unworklet/feature/scripts/citations/${file})`,
 ])("local path and label checks preserve remote links and cache prose: %s", (markdown) => {
   expect(validateGuideCitations(markdown, read(anchor))).toEqual([]);
 });
@@ -636,7 +636,7 @@ test.each(["archive-README.md", "docs.README.md", "README.md.backup", "README.md
 );
 
 test("an embedded repository URL cannot exempt an unrelated destination", () => {
-  const source = `https://example.com/(https://github.com/yuichkun/unworklet/blob/main/${file}`;
+  const source = `https://example.com/(https://github.com/escentier/unworklet/blob/main/${file}`;
   for (const markdown of [`See ${source}`, `See \`${source}\``, `[source](<${source}>)`]) {
     expect(validateGuideCitations(markdown, read(anchor)).join("\n")).toContain(
       "canonical repository-relative path",
@@ -706,7 +706,7 @@ test("directory evidence can resolve without file contents", () => {
 });
 
 test("ambiguous remote source suffixes require repository-relative evidence", () => {
-  const url = `https://github.com/yuichkun/unworklet/blob/feature/scripts/citations/${file}`;
+  const url = `https://github.com/escentier/unworklet/blob/feature/scripts/citations/${file}`;
   expect(validateGuideCitations(`[source](${url})`, () => anchor).join("\n")).toContain(
     "ambiguous remote source path",
   );

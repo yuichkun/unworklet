@@ -145,7 +145,7 @@ a project and writes correct processors without hallucinating the API. Install i
 into your project once:
 
 ```sh
-npx skills add https://github.com/yuichkun/unworklet/tree/main/skills/unworklet
+npx skills add https://github.com/escentier/unworklet/tree/main/skills/unworklet
 ```
 
 That detects the coding agents you have and installs the skill for each of them —

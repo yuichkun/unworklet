@@ -40,7 +40,7 @@ test("curated names and signatures resolve against the actual ambient/core snaps
     for (const signature of signatures[entry.id]!) {
       expect(signature.label, entry.name).not.toMatch(/: any$|loadVec|storeVec/);
       expect(signature.source, entry.name).toMatch(
-        /^https:\/\/github.com\/yuichkun\/unworklet\/blob\/main\/(packages|skills)\//,
+        /^https:\/\/github\.com\/escentier\/unworklet\/blob\/main\/(packages|skills)\//,
       );
     }
   }
@@ -52,6 +52,14 @@ test("curated names and signatures resolve against the actual ambient/core snaps
     "Callback parameter",
   );
   expect(apiEntries.some((entry) => /SIMD|loadVec|storeVec/.test(entry.name))).toBe(false);
+});
+
+test("sugar references link to the language sources on GitHub", () => {
+  for (const entry of sugarEntries) {
+    expect(entry.reference, entry.name).toMatch(
+      /^https:\/\/github\.com\/escentier\/unworklet\/blob\/main\/packages\/lang\/src\//,
+    );
+  }
 });
 
 test("all ambient value names are either documented directly or as an explicit family", () => {

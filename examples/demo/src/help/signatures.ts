@@ -8,10 +8,10 @@ function sourceLink(declaration: ts.Node): string {
   const source = declaration.getSourceFile();
   const relative = source.fileName.match(/packages\/(core|lang)\/src\/.+$/)?.[0];
   if (!relative || source.fileName.endsWith("__uwk_ambient__.d.ts")) {
-    return "https://github.com/yuichkun/unworklet/blob/main/packages/lang/src/ambient.ts";
+    return "https://github.com/escentier/unworklet/blob/main/packages/lang/src/ambient.ts";
   }
   const line = source.getLineAndCharacterOfPosition(declaration.getStart()).line + 1;
-  return `https://github.com/yuichkun/unworklet/blob/main/${relative}#L${line}`;
+  return `https://github.com/escentier/unworklet/blob/main/${relative}#L${line}`;
 }
 
 export function createHelpSignatures(snapshot: FsSnapshot): HelpSignatures {

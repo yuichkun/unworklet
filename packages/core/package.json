@@ -14,12 +14,12 @@
     "web-audio",
     "webassembly"
   ],
-  "homepage": "https://github.com/yuichkun/unworklet#readme",
-  "bugs": "https://github.com/yuichkun/unworklet/issues",
+  "homepage": "https://github.com/escentier/unworklet#readme",
+  "bugs": "https://github.com/escentier/unworklet/issues",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/yuichkun/unworklet.git",
+    "url": "git+https://github.com/escentier/unworklet.git",
     "directory": "packages/core"
   },
   "files": [

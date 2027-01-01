@@ -18,7 +18,7 @@ publishes exactly what you listened to.
    - Title the pull request `vX.Y.Z — <headline>` and write the release notes as
      its description: a summary, an "Upgrading from …" paragraph when something
      breaks, and a link to `CHANGELOG.md` at the tag
-     (`https://github.com/yuichkun/unworklet/blob/vX.Y.Z/CHANGELOG.md`). The title
+     (`https://github.com/escentier/unworklet/blob/vX.Y.Z/CHANGELOG.md`). The title
      and description become the GitHub Release as written.
 2. **Wait for CI to pass.**
 3. **Listen** to the Vercel preview of the pull request's latest commit. Vercel
@@ -141,7 +141,7 @@ replaced, so a bad release is fixed by the next release.
 ## One-time setup
 
 - **npm:** for each of the five packages, add a trusted publisher for the
-  repository `yuichkun/unworklet` and the workflow `release.yml`, allowing
+  repository `escentier/unworklet` and the workflow `release.yml`, allowing
   `npm publish`.
 - **The `production` branch**, at the current release:
   `git push origin 'v0.3.0^{commit}:refs/heads/production'`
@@ -156,7 +156,7 @@ includes those).
 repository into whichever coding agents a consumer has:
 
 ```sh
-npx skills add https://github.com/yuichkun/unworklet/tree/main/skills/unworklet
+npx skills add https://github.com/escentier/unworklet/tree/main/skills/unworklet
 ```
 
 That means the guide a consumer installs is whatever sits on the default branch,

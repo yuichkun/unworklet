@@ -8,7 +8,11 @@ const buildLabel = __DEMO_BUILD_LABEL__;
       <RouterLink to="/" class="brand">unworklet<span class="brand-dot">.</span></RouterLink>
       <span class="top-tag">live examples</span>
       <span class="top-spacer" />
-      <a class="top-tag" href="https://github.com/yuichkun/unworklet" target="_blank" rel="noopener"
+      <a
+        class="top-tag"
+        href="https://github.com/escentier/unworklet"
+        target="_blank"
+        rel="noopener"
         >GitHub ↗</a
       >
     </div>
