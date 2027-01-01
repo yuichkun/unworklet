@@ -7,7 +7,12 @@ lockstep, so one entry covers all of them.
 This project is pre-1.0: the minor is the breaking-change axis, matching npm's
 `^0.1.0` range semantics (`^0.1.0` accepts `0.1.x` and refuses `0.2.0`).
 
-## Unreleased
+## 0.7.0 — 2027-01-01
+
+Graph capture catches invalid handlers and buffer declarations earlier.
+Offline rendering follows the browser more closely, which can change the
+output of existing renders. When upgrading from 0.6.x, update all installed
+`@unworklet/*` packages together to 0.7.0 and review the migrations below.
 
 ### Breaking
 
