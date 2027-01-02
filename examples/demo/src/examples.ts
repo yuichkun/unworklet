@@ -15,7 +15,7 @@ export type Example = {
   midiPort?: string;
 };
 
-const DISTORTION = `// distortion.uwk.ts — soft-clip distortion
+const DISTORTION = `// distortion.uwk.ts — hard-clip distortion
 const input = audioInput({ channels: 2, name: "main" });
 const out   = audioOutput({ channels: 2, name: "main" });
 const drive = param.f32({ default: 4, min: 1, max: 20, automationRate: "a-rate" }).named();
@@ -24,7 +24,7 @@ process(() => {
   forSample((i) => {
     const l = input.left[i] * drive[i];
     const r = input.right[i] * drive[i];
-    out.left[i]  = l > 1 ? 1 : l < -1 ? -1 : l;   // soft clip via ?:
+    out.left[i]  = l > 1 ? 1 : l < -1 ? -1 : l;   // hard clip to ±1 via ?:
     out.right[i] = r > 1 ? 1 : r < -1 ? -1 : r;
   });
 });
@@ -58,16 +58,16 @@ const out    = audioOutput({ channels: 2, name: "main" });
 const cutoff = param.f32({ default: 0.2, min: 0.01, max: 1, automationRate: "a-rate" }).named();
 
 // y[n] = k*x[n] + (1-k)*y[n-1]   ($prev = previous output)
-const onepole = defineSubgraph((k: Node<"f32">) => ({
-  process: (x: Node<"f32">) => k * x + (1 - k) * $prev,
+const onepole = defineSubgraph(() => ({
+  process: (x: Node<"f32">, k: Node<"f32">) => k * x + (1 - k) * $prev,
 }));
-const lpL = instantiate(onepole, f32(0.2), { name: "lpL" });
-const lpR = instantiate(onepole, f32(0.2), { name: "lpR" });
+const lpL = instantiate(onepole, { name: "lpL" });
+const lpR = instantiate(onepole, { name: "lpR" });
 
 process(() => {
   forSample((i) => {
-    out.left[i]  = lpL.process(input.left[i]);
-    out.right[i] = lpR.process(input.right[i]);
+    out.left[i]  = lpL.process(input.left[i], cutoff[i]);
+    out.right[i] = lpR.process(input.right[i], cutoff[i]);
   });
 });
 `;
@@ -380,7 +380,7 @@ export const examples: Example[] = [
   {
     slug: "distortion",
     title: "Distortion",
-    blurb: "A soft-clip distortion — `?:`, index access, infix math, a param. Feed it a signal.",
+    blurb: "A hard-clip distortion — `?:`, index access, infix math, a param. Feed it a signal.",
     kind: "effect",
     source: DISTORTION,
   },
@@ -476,7 +476,7 @@ export const examples: Example[] = [
     slug: "granular",
     title: "Granular grain voice",
     blurb:
-      "A pitched, Hann-windowed grain retriggered on each `noteOn` — `state.buffer`, an envelope.",
+      "A pitched, Hann-windowed grain retriggered on each `noteOn` — `state` counters, `sin` / `cos`, an envelope.",
     kind: "instrument",
     source: GRANULAR,
     midiPort: "keys",

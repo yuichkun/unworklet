@@ -43,6 +43,7 @@ export function useUnworkletDemo() {
   const params = ref<ParamControl[]>([]);
   const sourceType = ref<SourceType>("sawtooth");
   const freq = ref(110);
+  const fileName = ref<string | null>(null);
 
   let ctx: AudioContext | null = null;
   let node: UnworkletNode<unknown> | null = null;
@@ -56,11 +57,25 @@ export function useUnworkletDemo() {
   const retiring = new Set<() => void>();
 
   // The device's own rate and render quantum: each source is compiled for the
-  // context it plays on, so no resampling or fixed rate is needed.
+  // context it plays on, so no resampling or fixed rate is needed. Compiling and
+  // creating the node work on a suspended context; only user-gesture handlers
+  // (Play, loading a file, a key press) resume it, because a resume requested
+  // before any gesture stays pending until one arrives.
+  const getCtx = (): AudioContext => (ctx ??= new AudioContext());
   const ensureCtx = async (): Promise<AudioContext> => {
-    const c = (ctx ??= new AudioContext());
+    const c = getCtx();
     if (c.state === "suspended") await c.resume();
     return c;
+  };
+
+  // The engine wires each node's `main` output to the speakers.
+  const mainOutput = (n: UnworkletNode<unknown>) => {
+    const out = n.outputs["main"];
+    if (!out)
+      throw new Error(
+        'The demo engine requires an audio output named "main" — declare audioOutput({ ..., name: "main" }).',
+      );
+    return out;
   };
 
   const makeNoise = (c: AudioContext): AudioBufferSourceNode => {
@@ -118,8 +133,7 @@ export function useUnworkletDemo() {
     failure.value = null;
     status.value = "compiling…";
     try {
-      const c = await ensureCtx();
-      if (revision !== generation) return;
+      const c = getCtx();
       const compiled = await compileSource(ex.source, compileTarget(c));
       if (revision !== generation) return;
       const prepared = await createNode(c, compiled);
@@ -127,13 +141,20 @@ export function useUnworkletDemo() {
         prepared.dispose();
         return;
       }
+      let out: ReturnType<typeof mainOutput>;
+      try {
+        out = mainOutput(prepared);
+      } catch (e) {
+        prepared.dispose();
+        throw e;
+      }
       node = prepared;
       output = c.createGain();
       output.gain.value = ex.kind === "instrument" ? 1 : 0;
       output.connect(c.destination);
       master = c.createGain();
       master.gain.value = MASTER;
-      node.outputs["main"]!.connect(master);
+      out.connect(master);
       master.connect(output);
       watchErrors(node);
       syncParams(node, false);
@@ -196,8 +217,11 @@ export function useUnworkletDemo() {
     playing.value = false;
   }
 
+  // Choosing a generator replaces a loaded file.
   function setSource(type: SourceType): void {
     sourceType.value = type;
+    fileBuffer = null;
+    fileName.value = null;
     if (playing.value && current?.kind === "effect") void play();
   }
 
@@ -232,6 +256,9 @@ export function useUnworkletDemo() {
     status.value = "recompiling…";
     error.value = null;
     failure.value = null;
+    // The node replaceProcessor created, until it is committed as `node`: a
+    // wiring failure disposes it so it cannot keep running unheard.
+    let replacement: UnworkletNode<unknown> | null = null;
     try {
       const compiled = await compileSource(newSource, compileTarget(c));
       if (revision !== generation) return;
@@ -240,9 +267,10 @@ export function useUnworkletDemo() {
         r.node.dispose();
         return;
       }
+      replacement = r.node;
       const newMaster = c.createGain();
       newMaster.gain.value = 0;
-      r.node.outputs["main"]!.connect(newMaster);
+      mainOutput(r.node).connect(newMaster);
       // Both sides of the crossfade share the transport gate, so Stop also
       // silences a retiring generator while its fade-out is still scheduled.
       newMaster.connect(output);
@@ -267,6 +295,7 @@ export function useUnworkletDemo() {
       const oldMaster = master;
       node = r.node;
       master = newMaster;
+      replacement = null;
       watchErrors(node);
       syncParams(node, true);
       const cleanup = () => {
@@ -279,6 +308,7 @@ export function useUnworkletDemo() {
       retiring.add(cleanup);
       status.value = `recompiled${r.applied.length ? ` (carried ${r.applied.join(", ")})` : ""}`;
     } catch (e) {
+      replacement?.dispose();
       if (revision !== generation) return;
       error.value = String(e);
       failure.value = diagnosticFromError(e, "compile", newSource.length);
@@ -291,6 +321,7 @@ export function useUnworkletDemo() {
   async function loadFile(file: File): Promise<void> {
     const c = await ensureCtx();
     fileBuffer = await c.decodeAudioData(await file.arrayBuffer());
+    fileName.value = file.name;
     if (playing.value && current?.kind === "effect") void play();
   }
 
@@ -325,6 +356,7 @@ export function useUnworkletDemo() {
     params,
     sourceType,
     freq,
+    fileName,
     prepare,
     play,
     stop,

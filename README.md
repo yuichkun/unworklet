@@ -98,7 +98,7 @@ unworklet lowers it to the core primitives and compiles it to fixed-memory,
 bounded-work WASM:
 
 ```ts
-// distortion.uwk.ts — soft-clip distortion, compiled to a WASM AudioWorklet
+// distortion.uwk.ts — hard-clip distortion, compiled to a WASM AudioWorklet
 const input = audioInput({ channels: 2, name: "main" });
 const out = audioOutput({ channels: 2, name: "main" });
 const drive = param.f32({ default: 4, min: 1, max: 20, automationRate: "a-rate" }).named();
@@ -107,7 +107,7 @@ process(() => {
   forSample((i) => {
     const l = input.left[i] * drive[i];
     const r = input.right[i] * drive[i];
-    out.left[i] = l > 1 ? 1 : l < -1 ? -1 : l; // soft clip
+    out.left[i] = l > 1 ? 1 : l < -1 ? -1 : l; // hard clip
     out.right[i] = r > 1 ? 1 : r < -1 ? -1 : r;
   });
 });

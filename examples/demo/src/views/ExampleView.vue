@@ -55,6 +55,7 @@ const {
   params,
   sourceType,
   freq,
+  fileName,
   prepare,
   play,
   stop,
@@ -116,9 +117,16 @@ async function doRecompile(): Promise<void> {
   )
     compileDiagnostic.value = { version: document.version, diagnostic: failure.value };
 }
+const fileInput = ref<HTMLInputElement>();
 function onFile(e: Event): void {
   const file = (e.target as HTMLInputElement).files?.[0];
   if (file) void loadFile(file);
+}
+// A chosen generator replaces the loaded file, so the picker is cleared too
+// (which also lets the same file be picked again).
+function chooseSource(type: SourceType): void {
+  setSource(type);
+  if (fileInput.value) fileInput.value.value = "";
 }
 function fmtVal(v: number): string {
   return Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toFixed(3);
@@ -234,13 +242,15 @@ onBeforeUnmount(() => {
           <span class="label">Input source</span>
           <div class="field">
             <select
-              :value="sourceType"
-              @change="setSource(($event.target as HTMLSelectElement).value as SourceType)"
+              aria-label="Input source"
+              :value="fileName === null ? sourceType : 'file'"
+              @change="chooseSource(($event.target as HTMLSelectElement).value as SourceType)"
             >
+              <option v-if="fileName !== null" value="file" disabled>File: {{ fileName }}</option>
               <option v-for="w in WAVES" :key="w.value" :value="w.value">{{ w.label }}</option>
             </select>
           </div>
-          <div v-if="sourceType !== 'noise'" class="field">
+          <div v-if="fileName === null && sourceType !== 'noise'" class="field">
             <div class="field-row">
               <span class="name">freq</span><span class="val">{{ freq.toFixed(0) }} Hz</span>
             </div>
@@ -254,7 +264,7 @@ onBeforeUnmount(() => {
             />
           </div>
           <div class="field">
-            <input type="file" accept="audio/*" @change="onFile" />
+            <input ref="fileInput" type="file" accept="audio/*" @change="onFile" />
           </div>
         </div>
 

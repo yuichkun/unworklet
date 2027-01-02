@@ -77,12 +77,19 @@ class Oscillator extends GraphNode {
   }
 }
 
+class BufferSource extends Oscillator {
+  buffer: unknown = null;
+  loop = false;
+}
+
 class Context {
   currentTime = 0;
   state = "running";
   sampleRate = 48000;
   destination = new GraphNode();
   oscillators: Oscillator[] = [];
+  bufferSources: BufferSource[] = [];
+  decoded = { kind: "decoded file" };
   resume = vi.fn(async () => {
     this.state = "running";
   });
@@ -97,6 +104,15 @@ class Context {
     this.oscillators.push(oscillator);
     return oscillator;
   }
+  createBufferSource() {
+    const source = new BufferSource();
+    this.bufferSources.push(source);
+    return source;
+  }
+  createBuffer() {
+    return { getChannelData: () => new Float32Array(4) };
+  }
+  decodeAudioData = vi.fn(async () => this.decoded);
   level() {
     return this.destination.signal(this.currentTime);
   }
@@ -115,7 +131,7 @@ class Processor {
     },
   };
   onError = vi.fn();
-  dispose = vi.fn(() => this.outputs.main!.disconnect());
+  dispose = vi.fn(() => Object.values(this.outputs).forEach((output) => output.disconnect()));
 
   constructor(kind: string) {
     const output = new GraphNode();
@@ -437,4 +453,98 @@ test("failed recompilation leaves the active transport usable", async () => {
   expect(context.level()).toBe(0);
   await demo.play();
   expect(context.level()).toBeCloseTo(0.45);
+});
+
+const file = { name: "loop.wav", arrayBuffer: async () => new ArrayBuffer(8) } as unknown as File;
+const fileSources = () => context.bufferSources.filter((s) => s.buffer === context.decoded);
+
+test.each(["sine", "noise"] as const)(
+  "choosing %s after loading a file replaces the file while playing",
+  async (type) => {
+    await demo.prepare(example("effect"));
+    await demo.loadFile(file);
+    await demo.play();
+    expect(fileSources()).toHaveLength(1);
+    expect(demo.fileName.value).toBe("loop.wav");
+    demo.setSource(type);
+    await vi.waitFor(() => expect(fileSources()[0]!.stopped).toBe(true));
+    expect(fileSources()).toHaveLength(1);
+    expect(demo.fileName.value).toBeNull();
+    if (type === "sine") expect(context.oscillators.at(-1)!.type).toBe("sine");
+    else expect(context.bufferSources.at(-1)!.loop).toBe(true);
+    expect(context.level()).toBeCloseTo(0.45);
+  },
+);
+
+test("choosing a generator after loading a file while stopped plays the generator", async () => {
+  await demo.prepare(example("effect"));
+  await demo.loadFile(file);
+  demo.setSource("triangle");
+  await demo.play();
+  expect(fileSources()).toHaveLength(0);
+  expect(context.oscillators.at(-1)!.type).toBe("triangle");
+});
+
+test("prepare reaches ready without waiting for a user-gesture resume", async () => {
+  context.state = "suspended";
+  context.resume.mockReturnValue(new Promise<void>(() => {}));
+  await demo.prepare(example("effect"));
+  expect(demo.ready.value).toBe(true);
+  expect(demo.busy.value).toBe(false);
+  expect(context.resume).not.toHaveBeenCalled();
+  context.resume.mockImplementation(async () => {
+    context.state = "running";
+  });
+  await demo.play();
+  expect(context.resume).toHaveBeenCalledOnce();
+  expect(context.level()).toBeCloseTo(0.45);
+});
+
+test("a recompile without a main output disposes its replacement and explains why", async () => {
+  await demo.prepare(example("effect"));
+  await demo.play();
+  replaceProcessor.mockImplementationOnce(async () => {
+    const node = new Processor("effect");
+    node.outputs = { wet: node.outputs.main! };
+    processors.push(node);
+    return { node, applied: [] };
+  });
+  await demo.recompile("effect");
+  expect(demo.status.value).toBe("recompile failed");
+  expect(demo.failure.value?.message).toMatch(/output named "main"/);
+  expect(processors[1]!.dispose).toHaveBeenCalledOnce();
+  expect(processors[0]!.dispose).not.toHaveBeenCalled();
+  expect(context.level()).toBeCloseTo(0.45);
+  await demo.recompile("effect");
+  expect(demo.status.value).toBe("recompiled");
+});
+
+test("a recompile whose wiring throws disposes the replacement", async () => {
+  await demo.prepare(example("effect"));
+  await demo.play();
+  replaceProcessor.mockImplementationOnce(async () => {
+    const node = new Processor("effect");
+    node.outputs.main!.connect = () => {
+      throw new Error("wiring failed");
+    };
+    processors.push(node);
+    return { node, applied: [] };
+  });
+  await demo.recompile("effect");
+  expect(demo.error.value).toContain("wiring failed");
+  expect(processors[1]!.dispose).toHaveBeenCalledOnce();
+  expect(processors[0]!.dispose).not.toHaveBeenCalled();
+});
+
+test("prepare without a main output explains why", async () => {
+  createNode.mockImplementationOnce(async () => {
+    const node = new Processor("generator");
+    node.outputs = { out: node.outputs.main! };
+    processors.push(node);
+    return node;
+  });
+  await demo.prepare(example());
+  expect(demo.status.value).toBe("compile failed");
+  expect(demo.failure.value?.message).toMatch(/output named "main"/);
+  expect(processors[0]!.dispose).toHaveBeenCalledOnce();
 });
