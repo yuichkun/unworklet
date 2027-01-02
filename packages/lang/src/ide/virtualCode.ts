@@ -36,6 +36,7 @@ import { argIsInjectable, calledMethod, optionsHaveName, rootCallee } from "../p
 import { classify, isDspExpr, isSugarBinaryOperator, isSugarPrefixOperator } from "../classify.ts";
 import { readsAsBareState } from "../passes/bareState.ts";
 import { detectEmits } from "../passes/ifSugar.ts";
+import { KEEP_BUFFER_WRITE, KEEP_OUTPUT_WRITE, valueDiscarded } from "../passes/index.ts";
 import { BINARY_FN, NEGATED_EQ } from "../passes/operators.ts";
 import { prevSlotScalars } from "../passes/prev.ts";
 import { buildProgram, type FsSnapshot } from "../program.ts";
@@ -327,14 +328,23 @@ export function generateVirtualCode(
       const cls = classify(checker, el.expression);
       if (cls === "outputChannel" || cls === "buffer") {
         flushTo(node.getStart(sourceFile));
+        // A used value (`a[i] = b[j] = v`) keeps evaluating to `v`, as the index
+        // pass lowers it: `((s, v) => (s.write(v), v))(b.at(j), v)`.
+        const keep = !valueDiscarded(node);
+        if (keep) {
+          b.synth(
+            cls === "outputChannel" ? KEEP_OUTPUT_WRITE : KEEP_BUFFER_WRITE,
+            node.getStart(sourceFile),
+          );
+        }
         operandObject(el.expression);
         if (cls === "outputChannel") {
           b.synth(".at(", el.expression.getEnd());
           cursor = el.argumentExpression.getStart(sourceFile);
           operandValue(el.argumentExpression);
-          b.synth(").write(", el.argumentExpression.getEnd());
+          b.synth(keep ? "), " : ").write(", el.argumentExpression.getEnd());
         } else {
-          b.synth(".write(", el.expression.getEnd());
+          b.synth(keep ? ", " : ".write(", el.expression.getEnd());
           cursor = el.argumentExpression.getStart(sourceFile);
           operandValue(el.argumentExpression);
           b.synth(", ", el.argumentExpression.getEnd());
