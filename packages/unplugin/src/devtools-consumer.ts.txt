@@ -36,6 +36,7 @@ const rawGraphLabel: string | undefined = rawGraphShared.value().nodes[0]?.label
 rawGraphShared.value().pages;
 const pageGraphShared = await client.scope("unworklet").rpc.sharedState("page-graph");
 const label: string | undefined = pageGraphShared.value().pages["page-a"]?.nodes[0]?.label;
+const revision: number | undefined = pageGraphShared.value().revisions["page-a"];
 const queue = (await client.sharedState.get<DevMidiInject>("unworklet:midi-inject")).value();
 // @ts-expect-error Raw commands do not carry a required page target.
 queue.commands[0]!.pageId;

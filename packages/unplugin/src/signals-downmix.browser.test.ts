@@ -2,21 +2,54 @@ import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { expect, test } from "vite-plus/test";
 
-test("Signals analyser measures the mono downmix without changing the stereo output", async () => {
+async function signalsPage(browser: Awaited<ReturnType<typeof chromium.launch>>) {
   const source = await readFile(new URL("./index.ts", import.meta.url), "utf8");
   const start = source.indexOf("const ensureAnalysers =");
   const end = source.indexOf("let signalsBusy =", start);
   expect(start).toBeGreaterThan(-1);
   expect(end).toBeGreaterThan(start);
-  const browser = await chromium.launch();
-  try {
-    const page = await browser.newPage();
-    await page.addScriptTag({
-      content: `const analysersByNode = new Map();
+  const page = await browser.newPage();
+  await page.addScriptTag({
+    content: `const analysersByNode = new Map();
 const realConnect = AudioNode.prototype.connect;
 ${source.slice(start, end)}
 globalThis.ensureSignalsAnalysers = ensureAnalysers;`,
+  });
+  return page;
+}
+
+test("Signals taps only the public output ports, never a portless node's silent native output", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await signalsPage(browser);
+    const taps = await page.evaluate(`(() => {
+      const ensure = globalThis.ensureSignalsAnalysers;
+      const context = new OfflineAudioContext(2, 128, 48000);
+      // A portless processor keeps one silent native output and no public outputs.
+      const portless = context.createGain();
+      const split = context.createChannelSplitter(2);
+      const tapsOf = (map) => [...map].map(([name, tap]) => [name, tap.index]);
+      return {
+        portless: tapsOf(ensure(portless, {})),
+        named: tapsOf(ensure(split, { dry: {}, wet: {} })),
+      };
+    })()`);
+    expect(taps).toEqual({
+      portless: [],
+      named: [
+        ["dry", 0],
+        ["wet", 1],
+      ],
     });
+  } finally {
+    await browser.close();
+  }
+});
+
+test("Signals analyser measures the mono downmix without changing the stereo output", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await signalsPage(browser);
     const results = await page.evaluate(`(async () => {
       const ensure = globalThis.ensureSignalsAnalysers;
       const cases = [

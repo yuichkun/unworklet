@@ -116,15 +116,23 @@ const drawWaveform = (canvas: HTMLCanvasElement, data: number[]): void => {
   ctx.stroke();
   if (data.length === 0) return;
   let span = 1;
-  for (const v of data) span = Math.max(span, Math.abs(v));
+  for (const v of data) if (Number.isFinite(v)) span = Math.max(span, Math.abs(v));
   ctx.strokeStyle = "#fffaf0";
   ctx.lineWidth = 1.4;
   ctx.beginPath();
+  // NaN / ±Infinity have no position: the line breaks around them (List shows them).
+  let drawing = false;
   for (let i = 0; i < data.length; i++) {
+    const v = data[i]!;
+    if (!Number.isFinite(v)) {
+      drawing = false;
+      continue;
+    }
     const x = (i / Math.max(1, data.length - 1)) * w;
-    const y = h / 2 - (data[i]! / span) * (h / 2 - 2);
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
+    const y = h / 2 - (v / span) * (h / 2 - 2);
+    if (drawing) ctx.lineTo(x, y);
+    else ctx.moveTo(x, y);
+    drawing = true;
   }
   ctx.stroke();
 };
@@ -137,6 +145,7 @@ const drawBars = (canvas: HTMLCanvasElement, data: number[]): void => {
   let min = 0;
   let max = 0;
   for (const v of data) {
+    if (!Number.isFinite(v)) continue;
     if (v < min) min = v;
     if (v > max) max = v;
   }
@@ -154,6 +163,7 @@ const drawBars = (canvas: HTMLCanvasElement, data: number[]): void => {
   const barW = Math.max(1, cellW - 2);
   for (let i = 0; i < data.length; i++) {
     const v = data[i]!;
+    if (!Number.isFinite(v)) continue;
     const valueY = 2 + ((max - v / scale) / span) * (h - 4);
     ctx.fillStyle = v >= 0 ? "#fffaf0" : "#ffb4ab";
     ctx.fillRect(

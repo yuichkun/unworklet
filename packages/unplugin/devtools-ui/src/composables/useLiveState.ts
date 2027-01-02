@@ -5,7 +5,8 @@
  *
  * Scalar slots (state / param) carry real decoded values; buffer slots carry
  * their decoded elements (stride-downsampled when large — `length` is the true
- * count). i64 scalar values arrive as decimal strings (JSON has no bigint).
+ * count). i64 scalar values arrive as decimal strings (JSON has no bigint), and
+ * non-finite float values as "NaN" / "Infinity" / "-Infinity".
  */
 
 import type {} from "@vitejs/devtools-kit"; // makes the bare module augmentable below
@@ -56,12 +57,17 @@ export function normalizeLiveState(s: LiveState | undefined): LiveState {
       id: n.id,
       displayName: n.displayName,
       scalars: n.scalars ?? [],
-      buffers: (n.buffers ?? []).map((b) => ({ ...b, data: b.data ?? [] })),
+      buffers: (n.buffers ?? []).map(({ exactData, ...b }) =>
+        b.type === "i64"
+          ? { ...b, data: b.data ?? [], exactData }
+          : // A float buffer's exact text only carries NaN / ±Infinity, which JSON drops.
+            { ...b, data: exactData ? exactData.map(Number) : (b.data ?? []) },
+      ),
     })),
   };
 }
 
-/** Charting projection of a scalar value: number / bool→0|1, i64 string → none. */
+/** Charting projection of a scalar value: number / bool→0|1, text (i64, NaN, ±Infinity) → none. */
 export function numericOf(v: number | boolean | string): number | undefined {
   if (typeof v === "number") return v;
   if (typeof v === "boolean") return v ? 1 : 0;
@@ -82,10 +88,10 @@ export function useLiveState() {
     const present = new Set<string>();
     for (const n of nodes) {
       for (const sc of n.scalars) {
-        const scalarVal = numericOf(sc.value);
-        if (scalarVal === undefined) continue;
         const key = `${n.id}.${sc.name}`;
         present.add(key);
+        const scalarVal = numericOf(sc.value);
+        if (scalarVal === undefined) continue;
         let arr = histories.get(key);
         if (!arr) {
           arr = [];

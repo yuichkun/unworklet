@@ -124,6 +124,7 @@ test("graph selection shows topology, declared ports and typed state without inv
           { name: "no", kind: "state", type: "bool", value: false },
           { name: "ticks", kind: "state", type: "i64", value: "9007199254740993" },
           { name: "count", kind: "state", type: "i32", value: 3 },
+          { name: "diverged", kind: "state", type: "f64", value: "-Infinity" },
         ],
         buffers: [{ name: "history", type: "f32", length: 32, data: [], downsampled: false }],
       },
@@ -139,6 +140,7 @@ test("graph selection shows topology, declared ports and typed state without inv
     "true",
     "false",
     "9007199254740993",
+    "-Infinity",
     "× 32",
   ])
     expect(root.textContent).toContain(text);
