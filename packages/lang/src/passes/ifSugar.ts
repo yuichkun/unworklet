@@ -136,6 +136,29 @@ export function detectEmits(
   return out.length > 0 ? out : undefined;
 }
 
+/**
+ * A loop whose condition is a DSP value never terminates at graph-capture time:
+ * the lowered condition is a `Node`, which JavaScript reads as truthy. There is no
+ * branch-free form of a data-dependent loop, so refuse it with guidance.
+ */
+export function rejectDspLoop(checker: ts.TypeChecker, node: ts.Node): void {
+  const cond =
+    ts.isWhileStatement(node) || ts.isDoStatement(node)
+      ? node.expression
+      : ts.isForStatement(node)
+        ? node.condition
+        : undefined;
+  if (cond === undefined || !isDspExpr(checker, cond)) return;
+  throw new LowerError(
+    "uwk-unsupported-loop",
+    "a loop condition cannot be a DSP value: it is evaluated once while the graph is " +
+      "captured, where a Node is always truthy, so the loop never ends. Loop a build-time " +
+      "count with forIndex(n, ...) or a plain JS counter, and compute the value branch-free " +
+      "(select, min / max / clamp, frac).",
+    { start: cond.getStart(), length: cond.getWidth() },
+  );
+}
+
 export function tryIfSugar(
   checker: ts.TypeChecker,
   node: ts.Node,

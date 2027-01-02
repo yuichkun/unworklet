@@ -235,6 +235,15 @@ comes from a local or helper written with operator sugar, which TypeScript types
 as `number`. — [cite: packages/lang/src/passes/prev.ts :: `function exprScalar(`]
 Generated names do not shadow authored bindings.
 
+A method is any function in the methods object the factory returns: an arrow,
+a `function` expression, or a method shorthand (`process(x) { … }`), written in
+place or as a factory-level `const` / `function` referenced by name
+(`return { tick }`). The object may be returned directly or through a
+factory-level `const`, the factory may be an arrow or a `function` expression,
+and `defineSubgraph` may be the ambient global or an aliased / namespace import
+from `@unworklet/core`. A function declared outside the factory is not a method
+here: its `$prev` is not lowered. — [cite: packages/lang/src/passes/prev.ts :: `function prevMethods(`]
+
 ```ts
 const onepole = defineSubgraph((coef: Node<"f32">) => ({
   process: (x: Node<"f32">) => coef * x + (1 - coef) * $prev,
@@ -258,7 +267,11 @@ declared name; an explicit name always wins.
 Name-REQUIRED helpers (`param` / `audioInput` / `audioOutput` / `event` /
 `event.midi`) always derive. Name-OPTIONAL `state` / `state.buffer` derive ONLY
 via an explicit marker (`.expose({})` without a name, or a no-arg `.named()`); a
-plain `state.f32(0)` stays anonymous. — [cite: packages/lang/src/passes/autoName.ts :: `function autoNamedInit(`]
+plain `state.f32(0)` stays anonymous. An explicit name anywhere in the chain —
+before or after the type method, as `.named("x")` or `.expose({ name })` — wins
+over the binding, so `param.f32({…}).named("freq").expose({ snapshot })` stays
+`freq`. A nameless pre-hoc `.expose` gets the binding name too
+(`const dry = param.expose({…}).f32({…})` is `dry`). — [cite: packages/lang/src/passes/autoName.ts :: `function autoNamedInit(`]
 
 ### Does NOT lower (confirmed absences — do not emit as DSP)
 
@@ -269,6 +282,11 @@ plain `state.f32(0)` stays anonymous. — [cite: packages/lang/src/passes/autoNa
   `or`, both operands evaluate — see §2 operator table), but the JavaScript
   short-circuit semantics are NOT preserved.
 - A `Node<'bool'>` `if` outside the 3 shapes → `uwk-unsupported-if`; use `select`.
+- A `while` / `do…while` / `for` whose condition is a DSP value →
+  `uwk-unsupported-loop` (the condition evaluates once at graph capture, where a
+  `Node` is always truthy, so the loop could never end). Loop a build-time count
+  (`forIndex(n, …)` or a JS counter) and compute the value branch-free —
+  `phase - floor(phase)` / `frac`, `select`, `min` / `max` / `clamp`. — [cite: packages/lang/src/passes/ifSugar.ts :: `export function rejectDspLoop(`]
 - `migrations()` / `options()` are processor-only and cannot reference a
   process-body binding → `uwk-options-binding` / `uwk-options-without-process`.
   Static property names (such as `options({ id: "osc" })`), imported values, and
