@@ -452,11 +452,19 @@ export async function createNode<C>(
     typeof globalThis !== "undefined" &&
     (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
   const transportMode: "sab" | "postMessage" = sabAvailable ? "sab" : "postMessage";
+  // Per out-ring words: an ownership lock, then (one ring count later) whether
+  // main has a subscriber. The worklet drops emits on unsubscribed rings, as
+  // the postMessage path does on receipt, so a later subscriber sees no backlog.
+  const egressRingCount = eventRings.length + midiRings.length;
   const egressAccessBuffer =
     sabAvailable && (eventRings.length > 0 || midiRings.some((ring) => ring.direction === "out"))
-      ? new SharedArrayBuffer((eventRings.length + midiRings.length) * 4)
+      ? new SharedArrayBuffer(egressRingCount * 2 * 4)
       : null;
   const egressAccess = egressAccessBuffer === null ? null : new Int32Array(egressAccessBuffer);
+  const markEgressSubscribed = (ringIndex: number, subscribed: boolean): void => {
+    if (egressAccess !== null)
+      Atomics.store(egressAccess, egressRingCount + ringIndex, subscribed ? 1 : 0);
+  };
   const ingressAccessBuffer =
     sabAvailable && (messageRings.length > 0 || midiRings.some((ring) => ring.direction === "in"))
       ? new SharedArrayBuffer((messageRings.length + midiRings.length) * 4)
@@ -725,6 +733,7 @@ export async function createNode<C>(
       eventSurface[ring.name] = {
         on(handler) {
           subscribers.add(handler as (payload: Record<string, unknown>) => void);
+          markEgressSubscribed(ringIndex, true);
           // SAB path = rAF polling drains + dispatches.
           // postMessage path = port.onmessage-driven (= no polling).
           if (transportMode === "sab") {
@@ -732,6 +741,7 @@ export async function createNode<C>(
           }
           return () => {
             subscribers.delete(handler as (payload: Record<string, unknown>) => void);
+            markEgressSubscribed(ringIndex, subscribers.size > 0);
             if (!hasAnySubscribers()) stopRafLoop();
           };
         },
@@ -1081,9 +1091,14 @@ export async function createNode<C>(
           byType.set(type, handlers);
         }
         handlers.add(handler as (e: MidiEvent) => void);
+        markEgressSubscribed(eventRings.length + ringIndex, true);
         if (transportMode === "sab") ensureRafLoopRunning();
         return () => {
           handlers.delete(handler as (e: MidiEvent) => void);
+          markEgressSubscribed(
+            eventRings.length + ringIndex,
+            [...byType.values()].some((set) => set.size > 0),
+          );
           if (!hasAnySubscribers()) stopRafLoop();
         };
       };

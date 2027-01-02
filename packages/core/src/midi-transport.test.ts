@@ -105,6 +105,16 @@ const ringOffsets = (rings: readonly MidiRingSlotDescriptor[]): number[] => {
   }
   return offsets;
 };
+/** Egress access words for `rings`, with main subscribed to every out ring. */
+const subscribedEgress = (rings: readonly MidiRingSlotDescriptor[]): SharedArrayBuffer => {
+  const buffer = new SharedArrayBuffer(rings.length * 2 * 4);
+  const words = new Int32Array(buffer);
+  rings.forEach((ring, i) => {
+    if (ring.direction === "out") words[rings.length + i] = 1;
+  });
+  return buffer;
+};
+
 const ringsTotalBytes = (rings: readonly MidiRingSlotDescriptor[]): number =>
   rings.reduce((acc, r) => acc + 12 + r.capacity * 8, 0);
 
@@ -288,7 +298,7 @@ test("sab: an inbound noteOn written to the shared ring round-trips through the 
       ingressAccessBuffer: new SharedArrayBuffer(8),
       midiRings,
       midiRingsBuffer: midiBuf,
-      egressAccessBuffer: new SharedArrayBuffer(midiRings.length * 4),
+      egressAccessBuffer: subscribedEgress(midiRings),
       midiRingSabOffsets: offsets,
       sysexContentSabOffsets: midiRings.map(() => 0),
     },
@@ -358,7 +368,7 @@ test("sab: inbound ring overflow drops oldest and advances the overflow counter"
       ingressAccessBuffer: new SharedArrayBuffer(8),
       midiRings,
       midiRingsBuffer: midiBuf,
-      egressAccessBuffer: new SharedArrayBuffer(midiRings.length * 4),
+      egressAccessBuffer: subscribedEgress(midiRings),
       midiRingSabOffsets: offsets,
       sysexContentSabOffsets: midiRings.map(() => 0),
     },
@@ -415,7 +425,7 @@ test("sab: the out-ring producer stores head LAST (release order, not torn)", as
       ingressAccessBuffer: new SharedArrayBuffer(8),
       midiRings,
       midiRingsBuffer: midiBuf,
-      egressAccessBuffer: new SharedArrayBuffer(midiRings.length * 4),
+      egressAccessBuffer: subscribedEgress(midiRings),
       midiRingSabOffsets: offsets,
       sysexContentSabOffsets: midiRings.map(() => 0),
     },
